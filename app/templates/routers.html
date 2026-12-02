@@ -44,6 +44,8 @@
 <form id="batch" method="post" action="/routers/batch">
 <div class="panel tight">
   <div class="toolbar">
+    <button class="btn" name="action" value="rest-diagnose" data-needs-selection>Diagnose REST</button>
+    <button class="btn" name="action" value="rest-provision" data-needs-selection onclick="return confirm('Enable restricted HTTPS on selected routers?')">Provision / repair REST</button>
     <button class="btn" name="action" value="check" data-needs-selection>Check selected</button>
     <button class="btn primary" name="action" value="rollout" data-needs-selection
       {% set when = 'after approval' if promote == 'approval' else 'automatically' %}
@@ -73,7 +75,7 @@
         <td><input type="checkbox" name="ids" value="{{ d.id }}"></td>
         <td class="muted" style="cursor:grab" title="Drag to reorder">⠿ <span class="pos">{{ d.display_rank }}</span></td>
         <td><label class="switch"><input type="checkbox" {{ 'checked' if d.canary }} onchange="toggleCanary(this, {{ d.id }})"><span></span></label></td>
-        <td><a href="/routers/{{ d.id }}">{{ d.name }}</a><div class="small muted mono">{{ d.address }}</div></td>
+        <td><a href="/routers/{{ d.id }}">{{ d.name }}</a><div class="small muted mono">{{ d.address }}</div><div class="small muted">{{ d.active_transport or "Not checked" }} | REST: {{ d.rest_status or "Unknown" }}</div></td>
         <td class="small">{{ d.model or d.board or '—' }}</td>
         <td class="small">{{ d.group_name or '—' }}<div class="muted">{{ d.mt_channel or d.channel or '' }}</div></td>
         <td><span class="badge b-{{ "Firmware update required" if d.status == "noncompliant" and d.installed and d.installed == d.effective_target and d.mt_firmware and d.routerboard and d.fw_current and d.fw_upgrade and d.fw_current != d.fw_upgrade else d.status }}" title="{{ d.error or '' }}">{{ "Firmware update required" if d.status == "noncompliant" and d.installed and d.installed == d.effective_target and d.mt_firmware and d.routerboard and d.fw_current and d.fw_upgrade and d.fw_current != d.fw_upgrade else d.status }}</span></td>

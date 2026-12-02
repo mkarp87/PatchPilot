@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
+from . import ip_access
 from . import approvals, db, jobs, linux, mikrotik, scheduler, security, telegram, vpn
 from . import log_retention, router_backups, router_policy, protocol_health, timezones
 from .config import SERVICE_USER, MT_SERVICE_USER, ensure_dirs
@@ -73,10 +74,22 @@ OPEN_PATHS = ("/login", "/setup", "/static", "/healthz")
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
-    if not path.startswith(OPEN_PATHS):
+    request.state.ip_authenticated = False
+    request.state.actor = request.session.get("user")
+    if path not in OPEN_PATHS and not path.startswith("/static/"):
         if not security.admin_exists():
             return RedirectResponse("/setup", 303)
         if not request.session.get("user"):
+            host = request.client.host if request.client else None
+            # A browser request from another origin must not inherit IP access.
+            origin = request.headers.get("origin")
+            safe_origin = request.headers.get("sec-fetch-site") not in ("cross-site", "same-site")
+            if origin and origin != str(request.base_url).rstrip("/"):
+                safe_origin = False
+            if safe_origin and db.get_setting("web_ip_bypass", False) and ip_access.allowed(host, db.get_setting("web_ip_allowlist", "")):
+                request.state.ip_authenticated = True
+                request.state.actor = f"IP:{host}"
+                return await call_next(request)
             if path.startswith("/api/"):
                 return JSONResponse({"error": "not logged in"}, 401)
             return RedirectResponse("/login", 303)
@@ -380,6 +393,8 @@ def routers_batch(action: str = Form(...), ids: list[int] = Form([]), halt: str 
     if action == "rollout":
         jid = jobs.submit("maint-mikrotik", f"Staged rollout: {len(ordered)} router(s)", mikrotik.start_rollout, ordered,
                           "Staged rollout", None, bool(approval), lane="maint")
+    elif action in ("rest-provision", "rest-diagnose"):
+        jid = jobs.submit("maint-rest", f"REST {action}: {len(ordered)} routers", mikrotik.provision_many, ordered, action == "rest-diagnose", lane="maint")
     elif action == "update":
         jid = jobs.submit("maint-mikrotik", f"Update {len(ordered)} router(s)", mikrotik.update_batch, ordered, bool(halt),
                           bool(approval), "Manual router update", lane="maint")
@@ -545,7 +560,7 @@ def approvals_page(request: Request, msg: str = ""):
 def approval_decide(request: Request, aid: int, decision: str):
     if decision not in ("now", "noreboot", "later", "deny"):
         raise HTTPException(404)
-    res = approvals.decide(aid, decision, f"{request.session.get('user', 'admin')} (web)")
+    res = approvals.decide(aid, decision, f"{request.state.actor or 'admin'} (web)")
     from urllib.parse import quote
     a = db.one("SELECT fired_job_id FROM approvals WHERE id=?", (aid,))
     if a and a["fired_job_id"]:
@@ -663,6 +678,9 @@ async def vpn_test(request: Request):
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, msg: str = ""):
     return render(request, "settings.html", pubkey=security.public_key(), msg=msg, tg=telegram.cfg(),
+                  web_ip_bypass=db.get_setting("web_ip_bypass", False), web_ip_allowlist=db.get_setting("web_ip_allowlist", ""),
+                  rest_auto=db.get_setting("mt_rest_auto", False), rest_source=db.get_setting("mt_rest_source", ""),
+                  rest_cooldown=db.get_setting("mt_rest_cooldown", 60),
                   timezone_choices=timezones.choices(),
                   cleanup_policy=linux.cleanup_policy(), cleanup_options=linux.CLEANUP_OPTIONS,
                   log_retention_days=log_retention.retention_days(),
@@ -683,6 +701,37 @@ def settings_save(check_interval_hours: float = Form(6), reboot_timeout: int = F
     db.set_setting("mt_promote", mt_promote if mt_promote in ("approval", "auto") else "approval")
     scheduler.reload()
     return RedirectResponse("/settings?msg=Saved", 303)
+
+
+@app.post("/settings/ip-access")
+def settings_ip_access(current: str = Form(...), allowlist: str = Form(""), enabled: str = Form(None)):
+    if not security.verify_password(current, db.get_setting("admin_hash")):
+        return RedirectResponse("/settings?msg=Current+password+is+wrong#ip-access", 303)
+    try:
+        nets = ip_access.parse_allowlist(allowlist)
+        if enabled and not nets:
+            raise ValueError("empty allowlist")
+    except ValueError:
+        return RedirectResponse("/settings?msg=Invalid+IP+allowlist+error#ip-access", 303)
+    db.set_setting("web_ip_bypass", False)
+    db.set_setting("web_ip_allowlist", ", ".join(map(str, nets)))
+    db.set_setting("web_ip_bypass", bool(enabled))
+    return RedirectResponse("/settings?msg=IP+access+settings+saved#ip-access", 303)
+
+
+@app.post("/settings/rest")
+def settings_rest(source: str = Form(""), auto: str = Form(None), cooldown: int = Form(60, ge=15, le=1440)):
+    import ipaddress
+    try:
+        nets = [ipaddress.ip_network(x.strip(), strict=False) for x in source.split(',')] if source.strip() else []
+        if any(n.prefixlen == 0 for n in nets):
+            raise ValueError('unrestricted source')
+    except ValueError:
+        return RedirectResponse('/settings?msg=Invalid+REST+management+source', 303)
+    db.set_setting('mt_rest_source', ','.join(map(str, nets)))
+    db.set_setting('mt_rest_auto', bool(auto))
+    db.set_setting('mt_rest_cooldown', cooldown)
+    return RedirectResponse('/settings?msg=REST+settings+saved#rest', 303)
 
 
 @app.post("/settings/timezone")

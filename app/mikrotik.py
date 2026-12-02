@@ -9,6 +9,7 @@ import re
 import secrets
 import string
 import time
+from . import rest_provision
 from datetime import datetime
 
 import httpx
@@ -238,11 +239,14 @@ def connect(dev, username=None, password=None, log=None):
     order = {"rest": [RestTransport], "ssh": [SshTransport]}.get(dev.get("transport"), [RestTransport, SshTransport])
     errors = []
     for cls in order:
+        t = None
         try:
             t = cls(dev, username, password)
             t.status()  # proves it works
             return t
         except MTError as e:
+            if t is not None:
+                t.close()
             errors.append(str(e))
             if log and len(order) > 1:
                 log(f"  {cls.name.upper()} not usable ({e}); trying fallback")
@@ -300,6 +304,49 @@ def _save_status(dev_id, st, g, transport_name=None):
     return status
 
 
+def provision_device(job, dev_id, diagnose=False):
+    dev = db.one("SELECT * FROM mikrotik_devices WHERE id=?", (dev_id,))
+    if not dev or dev.get('transport') != 'auto':
+        job.log('REST provisioning requires an existing Auto transport device')
+        return False
+    def probe():
+        t = connect(dict(dev, transport='rest'))
+        t.close()
+    result = 'unknown'
+    ssh = None
+    try:
+        try:
+            probe()
+            result = 'healthy'
+        except MTError:
+            ssh = connect(dict(dev, transport='ssh'))
+            result = rest_provision.repair(dev, ssh, probe, job.log,
+                db.get_setting('mt_rest_source', ''), diagnose)
+    except Exception as e:
+        result = f'provisioning failed: {e}'
+    finally:
+        if ssh is not None:
+            ssh.close()
+    db.update('mikrotik_devices', dev_id, rest_status=result[:500], rest_attempt=time.time())
+    job.log(f"  {dev['name']}: REST {result}")
+    return result == 'healthy' or diagnose and result.startswith('eligible:')
+
+
+def provision_many(job, ids, diagnose=False):
+    ok = True
+    for dev_id in ids:
+        if job.cancelled:
+            break
+        ok = provision_device(job, dev_id, diagnose) and ok
+    return ok
+
+
+def auto_provision(job, dev):
+    if (dev.get('transport') == 'auto' and db.get_setting('mt_rest_auto', False)
+            and time.time() - (dev.get('rest_attempt') or 0) >= 60 * int(db.get_setting('mt_rest_cooldown', 60))):
+        provision_device(job, dev['id'])
+
+
 def check_device(job, dev_id):
     dev = db.one("SELECT * FROM mikrotik_devices WHERE id=?", (dev_id,))
     g = _group(dev)
@@ -311,6 +358,16 @@ def check_device(job, dev_id):
         db.update("mikrotik_devices", dev_id, status="unreachable", error=str(e)[:500], last_check=db.now())
         job.log(f"  unreachable: {e}")
         return False
+    if t.name == 'ssh':
+        from . import jobs
+        if not jobs.lane_busy('maint'):
+            auto_provision(job, dev)
+            if db.get_setting('mt_rest_auto', False) and dev.get('transport') == 'auto':
+                t.close()
+                t = connect(dev, log=job.log)
+    db.update('mikrotik_devices', dev_id, active_transport=t.name)
+    if t.name == 'rest':
+        db.update('mikrotik_devices', dev_id, rest_status='healthy')
     try:
         st = _refresh(job, t, dev, channel)
     finally:
@@ -488,6 +545,7 @@ def update_device(job, dev_id, target_version=None, rollout_id=None):
         _save_status(dev_id, st, g)
         db.update("mikrotik_devices", dev_id, last_update=db.now(),
                   **({"last_upgraded_at": time.time()} if upgraded else {}))
+        auto_provision(job, db.one("SELECT * FROM mikrotik_devices WHERE id=?", (dev_id,)))
         if not check_device(job, dev_id):
             job.log("Post-upgrade connectivity check failed")
             telegram.notify(f"Post-upgrade check failed: {telegram.esc(dev['name'])}")

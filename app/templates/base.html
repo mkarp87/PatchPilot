@@ -30,7 +30,7 @@
       {% for j in running_jobs %}<a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a>{% endfor %}
     </div>
     {% endif %}
-    <form method="post" action="/logout"><button class="btn sm">Log out</button></form>
+    {% if request.state is defined and request.state.ip_authenticated %}<p class="small muted">Trusted IP access (no login session)</p>{% else %}<form method="post" action="/logout"><button class="btn sm">Log out</button></form>{% endif %}
   </aside>
   <main>{% block content %}{% endblock %}</main>
 </div>

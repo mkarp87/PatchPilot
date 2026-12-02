@@ -106,4 +106,19 @@
     <div class="field"><label>Repeat</label><input type="password" name="new2" required></div></div>
   <button class="btn">Change password</button>
 </form>
+<form method="post" action="/settings/rest" class="panel" id="rest">
+<h2>Router REST provisioning</h2>
+<label class="check"><input type="checkbox" name="auto" value="1" {{ 'checked' if rest_auto }}> Automatically repair REST during checks, enrollment and after updates</label>
+<div class="field"><label>Management source CIDR(s), comma separated</label><input name="source" value="{{ rest_source }}" placeholder="10.0.0.10/32"></div>
+<div class="field"><label>Retry cooldown (minutes)</label><input type="number" name="cooldown" min="15" max="1440" value="{{ rest_cooldown }}"></div>
+<p class="muted">Requires Auto transport, trusted assigned HTTPS certificate and TLS verification. Existing service restrictions are preserved. No firewall or certificate changes.</p>
+<button class="btn">Save REST settings</button></form>
+<form method="post" action="/settings/ip-access" class="panel" id="ip-access">
+<h2>Trusted IP login bypass</h2>
+<p>Matching client addresses have full administrator access. Only enable for dedicated trusted management clients. Never allowlist a shared proxy, NAT gateway or Docker gateway.</p>
+<p>Client address seen by PatchPilot: <code>{{ request.client.host if request.client else 'unknown' }}</code></p>
+<label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if web_ip_bypass }}> Enable passwordless access from trusted IPs</label>
+<div class="field"><label>Allowed IPs or CIDRs (comma or whitespace separated)</label><textarea name="allowlist" placeholder="192.168.50.10, 10.20.30.0/28">{{ web_ip_allowlist }}</textarea></div>
+<div class="field"><label>Current admin password (required to change this policy)</label><input type="password" name="current" required></div>
+<button class="btn">Save IP access settings</button></form>
 {% endblock %}

@@ -262,3 +262,32 @@ The Operations & recovery page lists filesystem usage, device status, inventory 
 
 ### Application time zone
 Select Settings > Time zone to override the initial Docker TZ value (America/Chicago by default). The saved preference persists in the database. Maintenance windows and the 08:00 daily report use the selected IANA zone; changing it immediately rebuilds future schedules. Existing approved execution times and elapsed-duration timers remain unchanged. New job log lines include zone and UTC offset; historical log lines and UTC storage/export timestamps remain unchanged.
+
+## REST repair and trusted IP access
+
+In Settings > Router REST provisioning, enable optional automatic repair and
+specify the PatchPilot management source CIDR(s), with a retry cooldown.
+Use Diagnose REST or Provision / repair REST on individual or selected existing
+routers. Auto transport is required. RouterOS v7 HTTPS repair requires an
+existing assigned certificate trusted by PatchPilot, TLS verification enabled,
+and matching service port. It enables a disabled www-ssl service only, preserving
+existing service address restrictions; if none exist it uses the configured
+source CIDRs. Failed verification attempts to restore the previous service state.
+No certificate issuance, renewal, firewall changes or RouterOS v6 conversion is
+performed. SSH remains available. Inspect job logs for failures and rollback errors.
+
+Settings > Trusted IP login bypass is disabled by default. Set exact IPs or
+CIDRs and enter the current admin password to enable it. Matching clients receive
+full admin access on each request, without a persistent authenticated session.
+Initial password setup is still required. The displayed client address is the
+actual socket peer. Forwarded headers are disabled in the Docker image; keep
+that setting for IP bypass. Never allowlist a reverse proxy, shared NAT or Docker
+gateway, since all clients sharing that address would receive administrator
+access. For reverse-proxied deployments leave bypass disabled unless the actual
+peer is a dedicated trusted client. Use HTTPS and restrict access at the network
+boundary; IP trust is not a substitute for individual authentication.
+
+Upgrade: back up the existing data directory, replace application source files
+with this release (preserving data and local Compose settings), and run
+`docker compose up -d --build`. New settings default to disabled. If retaining a
+custom Dockerfile, ensure Uvicorn uses `--no-proxy-headers`.

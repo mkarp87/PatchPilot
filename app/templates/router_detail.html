@@ -7,6 +7,7 @@
     <p class="sub"><span class="mono">{{ d.username }}@{{ d.address }}</span> · {{ d.group_name or 'no group' }} · channel {{ d.mt_channel or d.channel or '?' }}</p>
   </div>
   <div class="actions">
+    <form method="post" action="/routers/batch" class="inline"><input type="hidden" name="ids" value="{{ d.id }}"><button class="btn" name="action" value="rest-diagnose">Diagnose REST</button><button class="btn" name="action" value="rest-provision" onclick="return confirm('Enable restricted HTTPS?')">Provision / repair REST</button></form>
     <form method="post" action="/routers/{{ d.id }}/check" class="inline"><button class="btn">Check now</button></form>
     <form method="post" action="/routers/{{ d.id }}/update" class="inline" onsubmit="return confirm('Back up, upgrade and reboot {{ d.name }} now?')">
       <input type="hidden" name="approval" value="">
@@ -89,4 +90,5 @@
     <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn primary">Save</button></div>
   </form>
 </dialog>
+<div class="panel"><h2>REST status</h2><p>Last active transport: {{ d.active_transport or "Unknown" }}. REST: {{ d.rest_status or "Unknown" }}</p></div>
 {% endblock %}
