@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}PatchPilot{% endblock %} · PatchPilot</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js?v={{ app_js_version }}"></script>
+</head>
+<body>
+<div class="layout">
+  <aside class="side">
+    <div class="brand"><span class="logo">⇡</span> PatchPilot</div>
+    {% set p = request.url.path %}
+    <nav class="nav">
+      <a href="/" class="{{ 'active' if p == '/' }}">Dashboard</a>
+      <a href="/servers" class="{{ 'active' if p.startswith('/servers') }}">Linux servers</a>
+      <a href="/routers" class="{{ 'active' if p.startswith('/routers') }}">MikroTik routers</a>
+      <a href="/vpn" class="{{ 'active' if p.startswith('/vpn') }}">VPN tunnels</a>
+      <a href="/approvals" class="{{ 'active' if p.startswith('/approvals') }}">Approvals{% if pending_approvals %} <span class="badge b-waiting">{{ pending_approvals }}</span>{% endif %}</a>
+      <div class="sep"></div>
+      <a href="/groups" class="{{ 'active' if p.startswith('/groups') }}">Groups &amp; windows</a>
+      <a href="/operations" class="{{ 'active' if p.startswith('/operations') }}">Operations &amp; recovery</a>
+      <a href="/jobs" class="{{ 'active' if p.startswith('/jobs') }}">Jobs</a>
+      <a href="/settings" class="{{ 'active' if p.startswith('/settings') }}">Settings</a>
+    </nav>
+    {% if running_jobs %}
+    <div class="runbox">
+      <strong>Running / queued</strong>
+      {% for j in running_jobs %}<a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a>{% endfor %}
+    </div>
+    {% endif %}
+    <form method="post" action="/logout"><button class="btn sm">Log out</button></form>
+  </aside>
+  <main>{% block content %}{% endblock %}</main>
+</div>
+</body>
+</html>

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Groups &amp; windows{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>Groups &amp; maintenance windows</h1><p class="sub">Each group sets the default update behaviour and an optional weekly window when its members are updated automatically.</p></div>
+  <form method="post" action="/groups" class="actions">
+    <input type="text" name="name" placeholder="New group name" required style="width:200px">
+    <select name="kind" style="width:150px"><option value="linux">Linux servers</option><option value="mikrotik">MikroTik routers</option></select>
+    <button class="btn primary">Add group</button>
+  </form>
+</div>
+
+{% for g in groups %}
+<form method="post" action="/groups/{{ g.id }}" class="panel">
+  <div class="head" style="margin-bottom:12px">
+    <div style="display:flex;gap:10px;align-items:center">
+      <input type="text" name="name" value="{{ g.name }}" style="width:240px;font-weight:600">
+      <span class="badge">{{ 'Linux' if g.kind == 'linux' else 'MikroTik' }}</span>
+      <span class="small muted">{{ g.members }} member{{ 's' if g.members != 1 }}</span>
+    </div>
+    <div class="actions">
+      <button class="btn primary sm">Save</button>
+      <button class="btn sm danger" formaction="/groups/{{ g.id }}/delete" onclick="return confirm('Delete group {{ g.name }}? Members become ungrouped.')">Delete</button>
+    </div>
+  </div>
+  <div class="grid two">
+    <div>
+      <label class="check"><input type="checkbox" name="window_enabled" value="1" {{ 'checked' if g.window_enabled }}> Weekly maintenance window</label>
+      <div class="days" style="margin:6px 0 10px">
+        {% set sel = (g.window_days or '').split(',') %}
+        {% for d in days %}<label><input type="checkbox" name="day_{{ d }}" value="1" {{ 'checked' if d in sel }}> {{ d | capitalize }}</label>{% endfor %}
+      </div>
+      <div class="field" style="max-width:160px"><label>Start time ({{ app_timezone }})</label><input type="time" name="window_time" value="{{ g.window_time }}"></div>
+      {% set nr = nxt.get('window-' ~ g.id) %}
+      <div class="hint">{% if nr %}Next run: {{ nr.strftime('%a %d %b %H:%M %Z') }}{% else %}Not scheduled{% endif %}
+        {% if tg_on %} · approval via Telegram per Settings{% endif %}</div>
+    </div>
+    <div>
+      {% if g.kind == 'linux' %}
+        <label class="check"><input type="checkbox" name="reboot" value="1" {{ 'checked' if g.reboot_mode != 'never' }}
+          onchange="this.form.querySelector('.reqonly').style.visibility=this.checked?'visible':'hidden'"> Reboot after upgrade</label>
+        <label class="check reqonly" style="margin-left:24px;visibility:{{ 'visible' if g.reboot_mode != 'never' else 'hidden' }}">
+          <input type="checkbox" name="reboot_required_only" value="1" {{ 'checked' if g.reboot_mode == 'required' }}> …only if the server says a reboot is required</label>
+        <label class="check"><input type="checkbox" name="update_containers" value="1" {{ 'checked' if g.update_containers }}> Update selected containers</label>
+        <label class="check"><input type="checkbox" name="halt_on_failure" value="1" {{ 'checked' if g.halt_on_failure }}> Halt the batch on first failure</label>
+        <div class="field" style="max-width:300px;margin-top:8px"><label>Upgrade mode</label>
+          <select name="upgrade_mode"><option value="upgrade" {{ 'selected' if g.upgrade_mode == 'upgrade' }}>apt-get upgrade (safe)</option>
+            <option value="dist-upgrade" {{ 'selected' if g.upgrade_mode == 'dist-upgrade' }}>apt-get dist-upgrade (also new deps / kernels)</option></select></div>
+        <input type="hidden" name="mt_channel" value="{{ g.mt_channel }}">
+      {% else %}
+        <div class="field" style="max-width:260px"><label>Update channel (compliance = latest on this channel)</label>
+          <select name="mt_channel">{% for c in ['stable','long-term','testing'] %}<option {{ 'selected' if g.mt_channel == c }}>{{ c }}</option>{% endfor %}</select></div>
+        <label>RouterOS compliance override<input name="mt_compliance_override" value="{{ g.mt_compliance_override or '' }}" placeholder="Inherit global policy"></label>
+        <label class="check"><input type="checkbox" name="mt_firmware" value="1" {{ 'checked' if g.mt_firmware }}> Also upgrade RouterBOARD firmware (extra reboot)</label>
+        <label class="check"><input type="checkbox" name="mt_backup" value="1" {{ 'checked' if g.mt_backup }}> Archive backup + export on server (last 2 per router; requires SSH/SFTP)</label>
+        <label class="check"><input type="checkbox" name="halt_on_failure" value="1" {{ 'checked' if g.halt_on_failure }}> Halt on first failure <span class="muted">(a router that doesn't come back always halts)</span></label>
+        <div class="field" style="margin-top:12px">
+          <label class="check"><input type="checkbox" name="mt_health_enabled" value="1" {{ 'checked' if g.mt_health_enabled }}> Require pre/post-upgrade protocol recovery (RouterOS v7)</label>
+          {% for key,label in [('bgp','BGP established sessions'),('ospf','OSPF neighbors'),('interfaces','Running static interfaces'),('ipsec','IPsec active peers and phase 2'),('wireguard','WireGuard active keepalive peers')] %}
+          <label class="check"><input type="checkbox" name="health_{{ key }}" value="1" {{ 'checked' if key in (g.mt_health_protocols or '').split(',') }}> {{ label }}</label>
+          {% endfor %}
+          <label>Recovery wait (seconds)</label><input type="number" name="mt_health_timeout" min="60" max="1800" value="{{ g.mt_health_timeout or 300 }}">
+          <p class="hint">Opt in per group. Checks compare previously healthy peers and interfaces; failures stop the batch. Idle or roaming VPN peers can produce misleading results; enable VPN checks only for stable site-to-site connections.</p>
+        </div>
+        <div class="hint">Windows for router groups run a staged rollout if any member is a test router; otherwise they run a plain batch in upgrade order.</div>
+        <input type="hidden" name="reboot" value="1"><input type="hidden" name="update_containers" value="1">
+      {% endif %}
+    </div>
+  </div>
+</form>
+{% endfor %}
+{% endblock %}

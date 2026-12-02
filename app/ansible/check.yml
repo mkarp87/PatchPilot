@@ -1,0 +1,20 @@
+---
+# Status check: refresh apt lists, then collect pending packages / reboot flag / containers.
+# Runs as the 'patchpilot' service account. sudo is only used for the exact commands
+# whitelisted in /etc/sudoers.d/patchpilot (passed in as pp_cmd_* vars).
+- name: PatchPilot status check
+  hosts: all
+  gather_facts: false
+  environment:
+    LC_ALL: C
+    DEBIAN_FRONTEND: noninteractive
+  tasks:
+    - name: Refresh package lists
+      ansible.builtin.command: "{{ pp_cmd_update }}"
+      changed_when: false
+
+    - name: Collect status
+      ansible.builtin.script: "files/pp_agent.py check --mode {{ pp_upgrade_mode }} {{ '--docker' if pp_docker | bool else '' }}"
+      args:
+        executable: python3
+      changed_when: false

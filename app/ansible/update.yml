@@ -1,0 +1,69 @@
+---
+# Update ONE host (PatchPilot loops over the batch itself, one host at a time):
+#   apt update -> apt upgrade -> reboot (per policy) -> wait until back -> apt autoremove
+#   -> update the containers you ticked in the GUI.
+- name: PatchPilot update
+  hosts: all
+  gather_facts: false
+  environment:
+    LC_ALL: C
+    DEBIAN_FRONTEND: noninteractive
+    NEEDRESTART_MODE: a
+    APT_LISTCHANGES_FRONTEND: none
+  tasks:
+    - name: Refresh package lists
+      ansible.builtin.command: "{{ pp_cmd_update }}"
+      changed_when: false
+
+    - name: Finish any interrupted dpkg run
+      ansible.builtin.command: "{{ pp_cmd_dpkg_configure }}"
+      changed_when: false
+
+    - name: Upgrade packages ({{ pp_upgrade_mode }})
+      ansible.builtin.command: "{{ pp_cmd_upgrade }}"
+      register: pp_upgrade
+      changed_when: "'0 upgraded, 0 newly installed' not in pp_upgrade.stdout"
+
+    - name: Upgrade summary
+      ansible.builtin.debug:
+        msg: "{{ pp_upgrade.stdout_lines | select('search', 'upgraded|newly installed|kept back') | list }}"
+
+    - name: Check whether a reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: pp_reboot_flag
+
+    - name: Decide on reboot
+      ansible.builtin.set_fact:
+        pp_do_reboot: "{{ pp_reboot_mode == 'always' or (pp_reboot_mode == 'required' and pp_reboot_flag.stat.exists) }}"
+
+    - name: Reboot and wait for the host to come back
+      ansible.builtin.reboot:
+        reboot_command: "{{ pp_cmd_reboot }}"
+        reboot_timeout: "{{ pp_reboot_timeout | int }}"
+        connect_timeout: 15
+      when: pp_do_reboot | bool
+
+    - name: Wait for boot to finish
+      ansible.builtin.command: timeout 300 systemctl is-system-running --wait
+      register: pp_sysstate
+      changed_when: false
+      failed_when: false
+      when: pp_do_reboot | bool
+
+    - name: Report system state after reboot
+      ansible.builtin.debug:
+        msg: "systemd state: {{ pp_sysstate.stdout | default('n/a') }}"
+      when: pp_do_reboot | bool
+
+    - name: Remove packages that are no longer needed
+      ansible.builtin.command: "{{ pp_cmd_autoremove }}"
+      register: pp_autoremove_out
+      changed_when: "'0 to remove' not in pp_autoremove_out.stdout"
+      when: pp_autoremove | default(true) | bool
+
+    - name: Update selected containers
+      ansible.builtin.script: "files/pp_agent.py update-containers {{ pp_containers_b64 }}"
+      args:
+        executable: python3
+      when: pp_containers_b64 | length > 0

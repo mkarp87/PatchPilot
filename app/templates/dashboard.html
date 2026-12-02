@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>Dashboard</h1><p class="sub">Patch status across your fleet. Checks run automatically; hit "Check all" for fresh data.</p></div>
+  <div class="actions">
+    <form method="post" action="/servers/batch" class="inline">
+      <input type="hidden" name="action" value="check">
+      {% for h in hosts %}<input type="hidden" name="ids" value="{{ h.id }}">{% endfor %}
+      <button class="btn" {{ 'disabled' if not hosts }}>Check all servers</button>
+    </form>
+    <form method="post" action="/routers/batch" class="inline">
+      <input type="hidden" name="action" value="check">
+      {% for r in routers %}<input type="hidden" name="ids" value="{{ r.id }}">{% endfor %}
+      <button class="btn" {{ 'disabled' if not routers }}>Check all routers</button>
+    </form>
+  </div>
+</div>
+
+<div class="grid cards">
+  <div class="card {{ 'ok' if stats.hosts and stats.hosts_ok == stats.hosts }}"><div class="k">Servers up to date</div>
+    <div class="v">{{ stats.hosts_ok }}<small> / {{ stats.hosts }}</small></div>
+    <div class="bar"><span style="width:{{ (100 * stats.hosts_ok / stats.hosts) if stats.hosts else 0 }}%"></span></div></div>
+  <div class="card {{ 'warn' if stats.pkgs }}"><div class="k">Pending packages</div>
+    <div class="v">{{ stats.pkgs }}<small> on {{ stats.hosts_pending }} servers</small></div></div>
+  <div class="card {{ 'bad' if stats.security }}"><div class="k">Security updates</div><div class="v">{{ stats.security }}</div></div>
+  <div class="card {{ 'warn' if stats.reboot }}"><div class="k">Reboot required</div><div class="v">{{ stats.reboot }}</div></div>
+  <div class="card {{ 'warn' if stats.containers_outdated }}"><div class="k">Outdated containers</div>
+    <div class="v">{{ stats.containers_outdated }}<small> / {{ stats.containers }}</small></div></div>
+  <div class="card {{ 'ok' if stats.routers and stats.routers_ok == stats.routers else ('warn' if stats.routers_bad else '') }}">
+    <div class="k">Routers compliant</div><div class="v">{{ stats.routers_ok }}<small> / {{ stats.routers }}</small></div>
+    <div class="bar"><span style="width:{{ (100 * stats.routers_ok / stats.routers) if stats.routers else 0 }}%"></span></div></div>
+  {% if tunnels %}{% set vup = tunnels | selectattr('st.state', 'equalto', 'connected') | list | length %}
+  <div class="card {{ 'ok' if vup == tunnels|length else 'warn' }}"><div class="k"><a href="/vpn" style="color:inherit">VPN tunnels up</a></div>
+    <div class="v">{{ vup }}<small> / {{ tunnels|length }}</small></div></div>
+  {% endif %}
+  {% if stats.down or stats.routers_down %}
+  <div class="card bad"><div class="k">Unreachable / errors</div><div class="v">{{ stats.down + stats.routers_down }}</div></div>
+  {% endif %}
+</div>
+
+<div class="panel tight">
+  <h2>Linux servers</h2>
+  {% if hosts %}
+  <table>
+    <thead><tr><th>Server</th><th>Status</th><th>OS</th><th class="num">Pending</th><th class="num">Security</th>
+      <th>Reboot</th><th class="num">Containers</th><th>Uptime</th><th>Checked</th><th>Last update</th></tr></thead>
+    <tbody>
+    {% for h in hosts %}{% set c = cmap.get(h.id) %}
+      <tr>
+        <td><a href="/servers/{{ h.id }}">{{ h.name }}</a><div class="small muted">{{ h.group_name or '—' }}</div></td>
+        <td><span class="badge b-{{ h.status }}">{{ h.status }}</span></td>
+        <td class="small">{{ h.os or '—' }}</td>
+        <td class="num">{{ h.pending_count if h.pending_count is not none else '—' }}</td>
+        <td class="num">{% if h.security_count %}<span class="badge b-sec">{{ h.security_count }}</span>{% else %}0{% endif %}</td>
+        <td>{% if h.reboot_required %}<span class="badge b-reboot">required</span>{% else %}<span class="muted">no</span>{% endif %}</td>
+        <td class="num">{% if c %}{% if c.outdated %}<span class="badge b-outdated">{{ c.outdated }} outdated</span> {% endif %}{{ c.total }}{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="small">{{ h.uptime_s | uptime }}</td>
+        <td class="small muted">{{ h.last_check | ago }}</td>
+        <td class="small muted">{{ h.last_update | ago }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<div class="empty">No servers yet. <a href="/servers">Enroll your first server →</a></div>{% endif %}
+</div>
+
+<div class="panel tight">
+  <h2>MikroTik compliance</h2>
+  {% if routers %}
+  <table>
+    <thead><tr><th>Router</th><th>Compliance</th><th>Model</th><th>Channel</th><th>Installed</th><th>Latest</th>
+      <th>Firmware</th><th>Uptime</th><th>Checked</th></tr></thead>
+    <tbody>
+    {% for r in routers %}
+      <tr>
+        <td><a href="/routers/{{ r.id }}">{{ r.name }}</a><div class="small muted">{{ r.address }}</div></td>
+        <td><span class="badge b-{{ r.status }}">{{ r.status }}</span></td>
+        <td class="small">{{ r.model or r.board or '—' }}</td>
+        <td class="small">{{ r.mt_channel or r.channel or '—' }}</td>
+        <td class="mono">{{ r.installed or '—' }}</td>
+        <td class="mono">{{ r.latest or '—' }}</td>
+        <td class="mono small">{% if r.routerboard and r.fw_current %}{{ r.fw_current }}{% if r.fw_current != r.fw_upgrade %} → {{ r.fw_upgrade }}{% endif %}{% else %}<span class="muted">n/a</span>{% endif %}</td>
+        <td class="small">{{ r.uptime or '—' }}</td>
+        <td class="small muted">{{ r.last_check | ago }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<div class="empty">No routers yet. <a href="/routers">Enroll a MikroTik →</a></div>{% endif %}
+</div>
+
+<div class="grid two">
+  <div class="panel tight">
+    <h2>Recent jobs</h2>
+    {% if recent %}
+    <table><tbody>
+      {% for j in recent %}<tr><td><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td>
+        <td><span class="badge b-{{ j.status }}">{{ j.status }}</span></td><td class="small muted">{{ j.created | ago }}</td></tr>{% endfor %}
+    </tbody></table>
+    {% else %}<div class="empty">Nothing has run yet.</div>{% endif %}
+  </div>
+  <div class="panel tight">
+    <h2>Upcoming maintenance windows</h2>
+    {% if windows %}
+    <table><tbody>
+      {% for when, g in windows %}<tr><td>{{ g.name if g else '?' }}</td><td class="small muted">{{ g.kind if g else '' }}</td>
+        <td class="small">{{ when.strftime('%a %d %b %H:%M %Z') }}</td></tr>{% endfor %}
+    </tbody></table>
+    {% else %}<div class="empty">No windows scheduled. <a href="/groups">Set one up →</a></div>{% endif %}
+  </div>
+</div>
+<script>setTimeout(() => location.reload(), 60000);</script>
+{% endblock %}

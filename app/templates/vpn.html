@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}VPN tunnels{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>VPN tunnels</h1><p class="sub">WireGuard client tunnels with split tunnelling. Only the subnets you list go through the VPN; everything else stays on your LAN.
+    Tunnels exist inside the PatchPilot container only.</p></div>
+  <div class="actions"><button class="btn primary" onclick="newTunnel()">+ Add tunnel</button></div>
+</div>
+{% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert">{{ err }}</div>{% endif %}
+
+{% for t in tunnels %}
+<div class="panel">
+  <div class="head" style="margin-bottom:10px">
+    <div><h2 style="margin:0">{{ t.name }} <span class="badge b-{{ t.st.state }}">{{ t.st.state }}</span>
+      {% if t.autostart %}<span class="badge">autostart</span>{% endif %}</h2>
+      <div class="small muted mono" style="margin-top:4px">{{ t.st.iface }} · {{ t.address }} → {{ t.endpoint }}</div></div>
+    <div class="actions">
+      {% if t.st.up %}<form method="post" action="/vpn/{{ t.id }}/down" class="inline"><button class="btn">Disconnect</button></form>
+      {% else %}<form method="post" action="/vpn/{{ t.id }}/up" class="inline"><button class="btn primary">Connect</button></form>{% endif %}
+      <button class="btn" onclick='editTunnel({{ {"id": t.id, "name": t.name, "address": t.address, "listen_port": t.listen_port or "", "mtu": t.mtu, "peer_public_key": t.peer_public_key, "endpoint": t.endpoint, "allowed_ips": t.allowed_ips, "keepalive": t.keepalive, "autostart": t.autostart, "public_key": t.public_key, "has_psk": t.preshared_key_enc is not none} | tojson }})'>Edit</button>
+      <form method="post" action="/vpn/{{ t.id }}/delete" class="inline" onsubmit="return confirm('Delete tunnel {{ t.name }}?')"><button class="btn danger">Delete</button></form>
+    </div>
+  </div>
+  {% if t.last_error %}<div class="alert">{{ t.last_error }}</div>{% endif %}
+  <div class="kv">
+    <div>Routed subnets</div><div class="mono">{{ t.allowed_ips }}</div>
+    <div>Last handshake</div><div>{% if t.st.handshake %}<span class="hs" data-ts="{{ t.st.handshake }}"></span>{% else %}<span class="muted">none yet</span>{% endif %}</div>
+    <div>Transfer</div><div>{{ (t.st.rx / 1048576) | round(2) }} MiB in · {{ (t.st.tx / 1048576) | round(2) }} MiB out</div>
+    <div>This client's public key</div><div class="mono small">{{ t.public_key }} <span class="muted">(add it as a peer on your VPN server)</span></div>
+  </div>
+</div>
+{% else %}
+<div class="panel empty">No tunnels yet. Add one to reach servers or routers on another network.</div>
+{% endfor %}
+
+<div class="panel">
+  <h2>Route tester</h2>
+  <p class="small muted">See which path PatchPilot would use to reach a host, and optionally test a TCP port (e.g. 22 for SSH, 443 for MikroTik REST).</p>
+  <div class="row three" style="align-items:end">
+    <div class="field"><label>IP or hostname</label><input type="text" id="tgt" placeholder="10.20.0.15"></div>
+    <div class="field"><label>TCP port (optional)</label><input type="number" id="tport" placeholder="22"></div>
+    <div class="field"><button class="btn" onclick="routeTest()">Test</button></div>
+  </div>
+  <pre id="tout" class="log" style="display:none;max-height:200px"></pre>
+</div>
+
+<dialog id="tunnel">
+  <form method="post" action="/vpn" id="tform">
+    <input type="hidden" name="id">
+    <div class="dh"><h2 id="ttitle">Add WireGuard tunnel</h2><button type="button" class="btn sm" onclick="closeDialog(this)">✕</button></div>
+    <div class="db">
+      <details id="importbox" open><summary>Import a .conf from your VPN server (optional)</summary>
+        <textarea id="conf" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.8.0.5/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = vpn.example.com:51820&#10;AllowedIPs = 10.20.0.0/16"></textarea>
+        <div class="actions" style="margin:6px 0 4px"><button type="button" class="btn sm" onclick="importConf()">Fill form from config</button>
+          <label class="btn sm" style="margin:0">Load file…<input type="file" accept=".conf,text/plain" style="display:none" onchange="loadConfFile(this)"></label></div>
+        <div id="importnotes" class="hint"></div>
+      </details>
+      <div class="row">
+        <div class="field"><label>Name</label><input type="text" name="name" placeholder="e.g. Site B"></div>
+        <div class="field"><label>Tunnel address (this client)</label><input type="text" name="address" placeholder="10.8.0.5/32" required></div>
+      </div>
+      <div class="field"><label>Private key <button type="button" class="btn sm" onclick="genKey()">Generate keypair</button></label>
+        <input type="password" name="private_key" autocomplete="off" placeholder="base64">
+        <div class="hint" id="pubhint"></div></div>
+      <div class="row">
+        <div class="field"><label>Server (peer) public key</label><input type="text" name="peer_public_key" required></div>
+        <div class="field"><label>Endpoint (host:port)</label><input type="text" name="endpoint" placeholder="vpn.example.com:51820" required></div>
+      </div>
+      <div class="field"><label>Subnets to route through the tunnel (split tunnel)</label>
+        <input type="text" name="allowed_ips" placeholder="10.20.0.0/16, 192.168.50.0/24" required>
+        <div class="hint">Only these go through the VPN. <code>0.0.0.0/0</code> (full tunnel) isn't allowed.</div></div>
+      <details><summary>Advanced</summary>
+        <div class="row three">
+          <div class="field"><label>Preshared key</label><input type="password" name="preshared_key" autocomplete="off" placeholder="optional"></div>
+          <div class="field"><label>Keepalive (s)</label><input type="number" name="keepalive" value="25"></div>
+          <div class="field"><label>MTU</label><input type="number" name="mtu" value="1420"></div>
+        </div>
+        <div class="field" style="max-width:200px"><label>Listen port (optional)</label><input type="number" name="listen_port"></div>
+        <label class="check" id="clearpsk" style="display:none"><input type="checkbox" name="clear_psk" value="1"> Remove the saved preshared key</label>
+      </details>
+      <label class="check"><input type="checkbox" name="autostart" value="1" checked> Connect now, and reconnect automatically (watchdog every minute)</label>
+    </div>
+    <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn primary">Save</button></div>
+  </form>
+</dialog>
+
+<script>
+document.querySelectorAll(".hs").forEach(el => {
+  const s = Math.floor(Date.now() / 1000) - parseInt(el.dataset.ts);
+  el.textContent = s < 120 ? `${s}s ago` : s < 7200 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
+});
+const F = () => document.getElementById("tform");
+function newTunnel() {
+  F().reset(); F().id.value = ""; document.getElementById("ttitle").textContent = "Add WireGuard tunnel";
+  document.getElementById("pubhint").textContent = ""; document.getElementById("importbox").open = true;
+  document.getElementById("clearpsk").style.display = "none";
+  F().private_key.required = true; openDialog("tunnel");
+}
+function editTunnel(t) {
+  F().reset();
+  for (const k of ["id", "name", "address", "listen_port", "mtu", "peer_public_key", "endpoint", "allowed_ips", "keepalive"]) F()[k].value = t[k] ?? "";
+  F().autostart.checked = !!t.autostart;
+  F().private_key.required = false; F().private_key.placeholder = "leave blank to keep the current key";
+  F().preshared_key.placeholder = t.has_psk ? "leave blank to keep" : "optional";
+  document.getElementById("clearpsk").style.display = t.has_psk ? "" : "none";
+  document.getElementById("pubhint").textContent = "Public key: " + t.public_key;
+  document.getElementById("importbox").open = false;
+  document.getElementById("ttitle").textContent = "Edit " + t.name; openDialog("tunnel");
+}
+async function genKey() {
+  const k = await postJSON("/api/vpn/genkey", {});
+  F().private_key.value = k.private_key;
+  document.getElementById("pubhint").innerHTML = "Add this <strong>public key</strong> as a peer on your VPN server: <code>" + k.public_key + "</code>";
+}
+async function importConf() {
+  const r = await postJSON("/api/vpn/parse", { text: document.getElementById("conf").value });
+  for (const [k, v] of Object.entries(r.data)) if (F()[k] && v) F()[k].value = v;
+  const notes = [...r.notes];
+  if (/(^|,\s*)(0\.0\.0\.0\/0|::\/0)/.test(r.data.allowed_ips || "")) notes.push("⚠ AllowedIPs is a full tunnel. Replace it with only the subnets you need.");
+  if (r.data.public_key) document.getElementById("pubhint").textContent = "Public key: " + r.data.public_key;
+  document.getElementById("importnotes").textContent = notes.join(" ");
+}
+function loadConfFile(inp) {
+  const f = inp.files[0]; if (!f) return;
+  f.text().then(t => { document.getElementById("conf").value = t; importConf(); });
+}
+async function routeTest() {
+  const out = document.getElementById("tout"); out.style.display = ""; out.textContent = "Testing…";
+  const r = await postJSON("/api/vpn/test", { target: document.getElementById("tgt").value, port: document.getElementById("tport").value });
+  if (r.error) { out.textContent = r.error; return; }
+  let s = `${r.ip} → via ${r.dev || "?"}${r.tunnel ? "  (VPN: " + r.tunnel + ")" : "  (not through a VPN tunnel)"}\n${r.route}`;
+  if (r.tcp) s += `\nTCP ${document.getElementById("tport").value}: ` + (r.tcp.ok ? `open (${r.tcp.ms} ms)` : `FAILED: ${r.tcp.error}`);
+  out.textContent = s;
+}
+</script>
+{% endblock %}

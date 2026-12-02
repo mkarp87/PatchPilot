@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Approvals{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Approvals</h1>
+  <p class="sub">Work waiting for a yes. Nothing here blocks other jobs. Approve now, at the next maintenance window, or deny.
+  {% if tg_on %}The same buttons are in your Telegram group.{% else %}<a href="/settings#telegram">Connect Telegram</a> to approve from your phone.{% endif %}</p></div></div>
+{% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+{% for a in rows %}
+  <div class="{{ 'approval' if a.status == 'pending' else 'panel' }}">
+    <div style="display:flex;justify-content:space-between;gap:12px">
+      <div><strong>#{{ a.id }} {{ a.title }}</strong>
+        <span class="badge b-{{ 'waiting' if a.status in ['pending','later'] else a.status }}">{{ {'now':'approved','noreboot':'approved (no reboots)','later':'approved for next window'}.get(a.status, a.status) }}</span></div>
+      <div class="small muted">requested {{ a.created | ago }} · <a href="/jobs/{{ a.job_id }}">job #{{ a.job_id }}</a></div>
+    </div>
+    <div class="body small" style="white-space:pre-line;margin:8px 0">{{ a.body | safe }}</div>
+    {% if a.buttons %}
+      <div class="actions">{% for b in a.buttons %}{% set dec = b.callback_data.split(':')[2] %}
+        <form method="post" action="/approvals/{{ a.id }}/{{ dec }}" class="inline"><button class="btn {{ 'primary' if dec == 'now' else 'danger' if dec == 'deny' else '' }}">{{ b.text }}</button></form>{% endfor %}</div>
+    {% else %}
+      <div class="small muted">{{ a.decided_by or '' }} {{ a.decided_at | ago if a.decided_at else '' }}
+        {% if a.status == 'later' and not a.fired_job_id %} · runs {{ a.run_at_s }}{% endif %}
+        {% if a.fired_job_id %} → <a href="/jobs/{{ a.fired_job_id }}">job #{{ a.fired_job_id }}</a>{% endif %}</div>
+    {% endif %}
+  </div>
+{% else %}
+  <div class="panel empty">No approval requests yet.</div>
+{% endfor %}
+{% endblock %}

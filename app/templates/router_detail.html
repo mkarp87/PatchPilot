@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}{{ d.name }}{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>{{ d.name }} <span class="badge b-{{ "Firmware update required" if d.status == "noncompliant" and d.installed and d.installed == d.effective_target and d.mt_firmware and d.routerboard and d.fw_current and d.fw_upgrade and d.fw_current != d.fw_upgrade else d.status }}">{{ "Firmware update required" if d.status == "noncompliant" and d.installed and d.installed == d.effective_target and d.mt_firmware and d.routerboard and d.fw_current and d.fw_upgrade and d.fw_current != d.fw_upgrade else d.status }}</span>{% if d.canary %} <span class="badge b-waiting">test router</span>{% endif %}</h1>
+    <p class="sub"><span class="mono">{{ d.username }}@{{ d.address }}</span> · {{ d.group_name or 'no group' }} · channel {{ d.mt_channel or d.channel or '?' }}</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/routers/{{ d.id }}/check" class="inline"><button class="btn">Check now</button></form>
+    <form method="post" action="/routers/{{ d.id }}/update" class="inline" onsubmit="return confirm('Back up, upgrade and reboot {{ d.name }} now?')">
+      <input type="hidden" name="approval" value="">
+      <button class="btn primary">Upgrade now</button></form>
+    <button class="btn" onclick="openDialog('edit')">Edit</button>
+    <form method="post" action="/routers/{{ d.id }}/delete" class="inline" onsubmit="return confirm('Remove {{ d.name }} from PatchPilot? (The {{ MT_SERVICE_USER }} user stays on the router.)')"><button class="btn danger">Remove</button></form>
+  </div>
+</div>
+{% if d.error %}<div class="alert">{{ d.error }}</div>{% endif %}
+<div class="panel">
+  <h2>RouterOS compliance override</h2>
+  <form method="post" action="/routers/{{ d.id }}/compliance" class="toolbar">
+    <label for="override-version">Approved version</label><input id="override-version" name="version" value="{{ d.compliance_override or '' }}" placeholder="Inherit group or global policy"><button class="btn primary">Save override</button>
+  </form>
+  <p>Effective compliant version: <strong>{{ d.effective_target or 'Unknown' }}</strong> ({{ d.policy_source }}){% if d.newer_available %} · Newer release available: {{ d.latest }}{% endif %}</p>
+  <p class="muted small">Clear the field to inherit the global setting. Automatic downgrades are not supported.</p>
+</div>
+<div class="grid two">
+  <div class="panel">
+    <h2>Router</h2>
+    <div class="kv">
+      <div>Model</div><div>{{ d.model or d.board or '—' }}</div>
+      <div>Architecture</div><div>{{ d.arch or '—' }}</div>
+      <div>Serial</div><div class="mono">{{ d.serial or '—' }}</div>
+      <div>RouterOS</div><div class="mono">{{ d.installed or '—' }}{% if d.latest and d.latest != d.installed %} → <strong>{{ d.latest }}</strong> available{% endif %}</div>
+      <div>Firmware</div><div class="mono">{% if d.routerboard %}{{ d.fw_current or '—' }}{% if d.fw_upgrade and d.fw_current != d.fw_upgrade %} → {{ d.fw_upgrade }}{% endif %}{% else %}n/a (CHR / x86){% endif %}</div>
+      <div>Uptime</div><div>{{ d.uptime or '—' }}</div>
+      <div>Upgrade position</div><div>{{ d.upgrade_order }} <span class="muted small">(drag on the Routers page)</span></div>
+      <div>Last check</div><div>{{ d.last_check | ago }}</div>
+      <div>Last update</div><div>{{ d.last_update | ago }}</div>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>Recent jobs</h2>
+    {% if djobs %}<table><tbody>{% for j in djobs %}<tr><td><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td>
+      <td><span class="badge b-{{ j.status }}">{{ j.status }}</span></td><td class="small muted">{{ j.created | ago }}</td></tr>{% endfor %}</tbody></table>
+    {% else %}<div class="muted">None yet.</div>{% endif %}
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Last protocol recovery check</h2>
+  {% if health_summary %}<p>{{ health_summary.status }} · {{ health_summary.at }}</p>
+  {% if health_summary.detail %}<p>{{ health_summary.detail }}</p>{% endif %}
+  {% if health_summary.counts %}<table><thead><tr><th>Protocol</th><th>Before</th><th>After</th></tr></thead><tbody>
+  {% for p,c in health_summary.counts.items() %}<tr><td>{{ p }}</td><td>{{ c[0] }}</td><td>{{ c[1] }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+  {% else %}<p class="muted">No protocol recovery check recorded. Enable checks in the router group settings.</p>{% endif %}
+</div>
+<div class="panel">
+  <h2>Archived router backups</h2>
+  <p class="muted small">The last two complete backup sets are retained on PatchPilot. Downloads contain sensitive configuration; store securely.</p>
+  {% if backups %}
+  <table><thead><tr><th>Created (UTC)</th><th>Binary backup</th><th>Configuration export</th></tr></thead><tbody>
+  {% for b in backups %}<tr><td>{{ b.date | localtime }}</td>
+    <td><a class="btn sm" href="/routers/{{ d.id }}/backups/{{ b.name }}/backup">Download .backup</a> <span class="muted small">{{ (b.sizes.backup / 1024)|round(1) }} KiB</span></td>
+    <td><a class="btn sm" href="/routers/{{ d.id }}/backups/{{ b.name }}/rsc">Download .rsc</a> <span class="muted small">{{ (b.sizes.rsc / 1024)|round(1) }} KiB</span></td>
+  </tr>{% endfor %}</tbody></table>
+  {% else %}<p class="muted">No complete server backups yet. A backup-enabled upgrade creates a backup set before upgrading.</p>{% endif %}
+</div>
+
+<dialog id="edit">
+  <form method="post" action="/routers/{{ d.id }}/edit">
+    <div class="dh"><h2>Edit {{ d.name }}</h2><button type="button" class="btn sm" onclick="closeDialog(this)">✕</button></div>
+    <div class="db">
+      <div class="row">
+        <div class="field"><label>Name</label><input type="text" name="name" value="{{ d.name }}"></div>
+        <div class="field"><label>Group</label><select name="group_id">{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if g.id == d.group_id }}>{{ g.name }} ({{ g.mt_channel }})</option>{% endfor %}</select></div>
+      </div>
+      <label class="check"><input type="checkbox" name="canary" value="1" {{ 'checked' if d.canary }}> Test router: upgraded first in staged rollouts</label>
+      <div class="row">
+        <div class="field"><label>Connect via</label><select name="transport">{% for v, l in [('auto','Auto'),('rest','REST only'),('ssh','SSH only')] %}<option value="{{ v }}" {{ 'selected' if d.transport == v }}>{{ l }}</option>{% endfor %}</select></div>
+        <div class="field"><label>SSH port</label><input type="number" name="ssh_port" value="{{ d.ssh_port }}"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>REST scheme</label><select name="rest_scheme">{% for v in ['https','http'] %}<option {{ 'selected' if d.rest_scheme == v }}>{{ v }}</option>{% endfor %}</select></div>
+        <div class="field"><label>REST port</label><input type="number" name="rest_port" value="{{ d.rest_port or '' }}"></div>
+      </div>
+      <label class="check"><input type="checkbox" name="verify_tls" value="1" {{ 'checked' if d.verify_tls }}> Verify TLS certificate</label>
+    </div>
+    <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn primary">Save</button></div>
+  </form>
+</dialog>
+{% endblock %}

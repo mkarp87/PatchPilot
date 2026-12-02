@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}{{ h.name }}{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>{{ h.name }} <span class="badge b-{{ h.status }}">{{ h.status }}</span></h1>
+    <p class="sub"><span class="mono">{{ SERVICE_USER }}@{{ h.address }}:{{ h.port }}</span> · {{ h.group_name or 'no group' }}</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/servers/{{ h.id }}/check" class="inline"><button class="btn">Check now</button></form>
+    {% if h.docker_enabled %}<form method="post" action="/servers/{{ h.id }}/cleanup-preview" class="inline"><button class="btn">Preview Docker cleanup</button></form>{% endif %}
+    <button class="btn primary" onclick="openDialog('update')">Update now…</button>
+    <button class="btn" onclick="openDialog('edit')">Edit</button>
+    <button class="btn danger" onclick="openDialog('remove')">Remove</button>
+  </div>
+</div>
+{% if h.error %}<div class="alert">{{ h.error }}</div>{% endif %}
+
+<div class="grid two">
+  <div class="panel">
+    <h2>System</h2>
+    <div class="kv">
+      <div>OS</div><div>{{ h.os or '—' }}</div>
+      <div>Kernel</div><div class="mono">{{ h.kernel or '—' }}</div>
+      <div>Uptime</div><div>{{ h.uptime_s | uptime }}</div>
+      <div>Reboot required</div><div>{% if h.reboot_required %}<span class="badge b-reboot">yes</span>
+        {% if pending.reboot_pkgs %}<span class="small muted"> ({{ pending.reboot_pkgs | join(', ') }})</span>{% endif %}{% else %}no{% endif %}</div>
+      <div>Docker</div><div>{% if not h.docker_enabled %}management off{% elif h.docker_present %}present{% else %}not installed{% endif %}</div>
+      <div>Enrolled</div><div>{{ h.enrolled_at | ago }}</div>
+      <div>Last check</div><div>{{ h.last_check | ago }}</div>
+      <div>Last update</div><div>{{ h.last_update | ago }}</div>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>Recent jobs</h2>
+    {% if hjobs %}<table><tbody>{% for j in hjobs %}<tr><td><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td>
+      <td><span class="badge b-{{ j.status }}">{{ j.status }}</span></td><td class="small muted">{{ j.created | ago }}</td></tr>{% endfor %}</tbody></table>
+    {% else %}<div class="muted">None yet.</div>{% endif %}
+  </div>
+</div>
+
+<div class="panel tight">
+  <h2>Pending packages ({{ h.pending_count or 0 }}{% if h.security_count %}, {{ h.security_count }} security{% endif %})</h2>
+  {% set pk = pending.packages or [] %}
+  {% if pk %}
+  <table>
+    <thead><tr><th>Package</th><th>Installed</th><th>Available</th><th></th></tr></thead>
+    <tbody>{% for p in pk | sort(attribute='security', reverse=true) %}
+      <tr><td class="mono">{{ p.name }}</td><td class="mono small muted">{{ p.old or '(new)' }}</td><td class="mono small">{{ p.new }}</td>
+        <td>{% if p.security %}<span class="badge b-sec">security</span>{% endif %}{% if p.new_install %} <span class="badge">new</span>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% else %}<div class="empty">Nothing pending. 🎉</div>{% endif %}
+  {% if pending.kept_back %}<div class="note" style="margin:12px 18px">Kept back (need <code>dist-upgrade</code> mode on the group, or are phased): <span class="mono">{{ pending.kept_back | join(' ') }}</span></div>{% endif %}
+</div>
+
+{% if h.docker_enabled %}
+<div class="panel tight">
+  <div class="toolbar">
+    <h2 style="margin:0">Containers</h2><span class="spacer"></span>
+    <span class="small muted">Tick the containers to update during this server's update run.</span>
+    <button class="btn sm" onclick="selectContainers({{ h.id }}, 'outdated')">Select outdated</button>
+    <button class="btn sm" onclick="selectContainers({{ h.id }}, 'all')">Select all</button>
+    <button class="btn sm" onclick="selectContainers({{ h.id }}, 'none')">Clear</button>
+  </div>
+  {% if containers %}
+  <table>
+    <thead><tr><th style="width:60px">Update</th><th>Container</th><th>Image</th><th>Type</th><th>State</th><th>Image status</th></tr></thead>
+    <tbody>{% for c in containers %}
+      <tr>
+        <td>{% if c.update_status != 'swarm' %}<label class="switch"><input type="checkbox" {{ 'checked' if c.update_enabled }} onchange="toggleContainer(this, {{ c.id }})"><span></span></label>{% endif %}</td>
+        <td><strong>{{ c.name }}</strong></td>
+        <td class="mono small">{{ c.image }}</td>
+        <td class="small">{% if c.compose_project %}compose: <span class="mono">{{ c.compose_project }}/{{ c.compose_service }}</span>{% elif c.update_status == 'swarm' %}swarm (skipped){% else %}standalone{% endif %}</td>
+        <td class="small">{{ c.state }}</td>
+        <td><span class="badge b-{{ c.update_status }}" title="{{ {'local':'Built locally / no registry digest','pinned':'Pinned by digest','unknown':'Registry not reachable or private'}.get(c.update_status, '') }}">{{ c.update_status }}</span></td>
+      </tr>
+    {% endfor %}</tbody>
+  </table>
+  <div class="note" style="margin:12px 18px">Compose containers are updated with <code>docker compose pull</code> + <code>up -d --no-deps &lt;service&gt;</code> using the compose files recorded on the container.
+    Standalone containers are recreated with the same settings (ports, volumes, env, networks, restart policy) and rolled back automatically if the new one fails to start.
+    Old images are pruned afterwards.</div>
+  {% else %}<div class="empty">{% if h.docker_present %}No containers found.{% else %}Docker isn't installed on this host (or hasn't been checked yet).{% endif %}</div>{% endif %}
+</div>
+{% endif %}
+
+<dialog id="update">
+  <form method="post" action="/servers/{{ h.id }}/update">
+    <div class="dh"><h2>Update {{ h.name }}</h2><button type="button" class="btn sm" onclick="closeDialog(this)">✕</button></div>
+    <div class="db">
+      <p class="muted">apt {{ 'upgrade' }} ({{ h.pending_count or 0 }} pending) → optional reboot → wait until back → autoremove → update the ticked containers.</p>
+      {% include "_update_opts.html" %}
+    </div>
+    <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn primary">Start update</button></div>
+  </form>
+</dialog>
+
+<dialog id="edit">
+  <form method="post" action="/servers/{{ h.id }}/edit">
+    <div class="dh"><h2>Edit {{ h.name }}</h2><button type="button" class="btn sm" onclick="closeDialog(this)">✕</button></div>
+    <div class="db">
+      <div class="field"><label>Name</label><input type="text" name="name" value="{{ h.name }}"></div>
+      <div class="field"><label>Group</label><select name="group_id">{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if g.id == h.group_id }}>{{ g.name }}</option>{% endfor %}</select></div>
+      <div class="hint">To change the address, port or Docker management, re-enroll with the same address. It updates this entry.</div>
+    </div>
+    <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn primary">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="remove">
+  <form method="post" action="/servers/{{ h.id }}/delete">
+    <div class="dh"><h2>Remove {{ h.name }}</h2><button type="button" class="btn sm" onclick="closeDialog(this)">✕</button></div>
+    <div class="db">
+      <label class="check"><input type="checkbox" name="cleanup" value="1" onchange="document.getElementById('cleanupcreds').style.display=this.checked?'':'none'">
+        Also remove the <code>{{ SERVICE_USER }}</code> account and sudoers file from the host</label>
+      <div id="cleanupcreds" style="display:none">
+        <p class="hint">The service account can't delete itself (by design), so admin credentials are needed once more.</p>
+        <div class="row"><div class="field"><label>SSH username</label><input type="text" name="username"></div>
+          <div class="field"><label>SSH password</label><input type="password" name="password"></div></div>
+        <div class="field"><label>sudo password (if different)</label><input type="password" name="sudo_password"></div>
+      </div>
+      <p class="muted small">Without cleanup, the host is only removed from PatchPilot.</p>
+    </div>
+    <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn danger">Remove</button></div>
+  </form>
+</dialog>
+{% endblock %}

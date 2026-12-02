@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Jobs{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Jobs</h1><p class="sub">Every enrollment, check and update run, with its full log. Updates run one at a time.</p></div></div>
+<div class="panel tight">
+  {% if jobs %}
+  <table>
+    <thead><tr><th>#</th><th>Job</th><th>Status</th><th>Queued</th><th>Started</th><th>Finished</th></tr></thead>
+    <tbody>{% for j in jobs %}
+      <tr><td class="muted">{{ j.id }}</td><td><a href="/jobs/{{ j.id }}">{{ j.title }}</a></td>
+        <td><span class="badge b-{{ j.status }}">{{ j.status }}</span></td>
+        <td class="small muted">{{ j.created | ago }}</td><td class="small muted">{{ j.started | ago if j.started else '—' }}</td>
+        <td class="small muted">{{ j.finished | ago if j.finished else '—' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% else %}<div class="empty">No jobs yet.</div>{% endif %}
+</div>
+{% endblock %}

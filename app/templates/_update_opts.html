@@ -1,0 +1,7 @@
+<div class="opts">
+  <label class="check"><input type="checkbox" name="reboot" value="1" checked
+    onchange="this.closest('.opts').querySelector('.reqonly').style.visibility = this.checked ? 'visible' : 'hidden'"> Reboot after upgrade</label>
+  <label class="check reqonly"><input type="checkbox" name="reboot_required_only" value="1"> …only if the server says a reboot is required</label>
+  <label class="check" title="{{ 'Sends Approve / Approve without reboots / Deny buttons to your Telegram group' if tg_on else 'Telegram is not configured - you can still approve from the job page' }}">
+    <input type="checkbox" name="approval" value="1" {{ 'checked' if tg_approve_manual }}> Ask for approval first{% if tg_on %} (Telegram){% endif %}</label>
+</div>

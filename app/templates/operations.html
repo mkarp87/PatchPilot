@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block title %}Operations{% endblock %}
+{% block content %}
+<h1>Operations &amp; recovery</h1>
+<form class="panel" method="post" action="/operations/preferences"><label><input type="checkbox" name="daily" {{ "checked" if daily_report else "" }}> Send Telegram daily report at 08:00 (application timezone)</label> <button class="btn">Save</button></form>
+<div class="panel"><h2>Storage</h2><p>{{ storage.percent }}% used · {{ (storage.free / 1048576)|round|int }} MiB free</p><p>Router backups: {{ (storage.router_backups / 1048576)|round(1) }} MiB · Database: {{ (storage.database / 1048576)|round(1) }} MiB</p></div>
+<div class="panel"><h2>Settings recovery</h2><p>Download a consistent settings snapshot, including private keys and credentials. Store securely outside this container. Router archives are excluded. Restore offline using tools/recovery.py.</p><form action="/operations/recovery" method="post"><button class="btn primary">Download settings archive</button></form></div>
+<div class="panel"><h2>Compliance and connectivity</h2><p><a href="/operations/inventory.csv">Export inventory CSV</a></p><table><thead><tr><th>Group</th><th>Device</th><th>Type</th><th>Status</th><th>Last check</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{ r.group }}</td><td>{{ r.name }}</td><td>{{ r.kind }}</td><td>{{ r.status }}</td><td>{{ r.last_check | localtime }}</td></tr>{% endfor %}</tbody></table></div>
+<div class="panel"><h2>Router backup archives</h2>{% for r in backups %}<h3>{{ r.name }}</h3>{% for b in r.archives %}<p>{{ b.date | localtime }} — <a href="/routers/{{ r.id }}/backups/{{ b.name }}/backup">Binary backup</a> · <a href="/routers/{{ r.id }}/backups/{{ b.name }}/rsc">Configuration export</a></p>{% else %}<p>No complete backups.</p>{% endfor %}{% endfor %}</div>
+{% endblock %}

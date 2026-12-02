@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% block title %}MikroTik routers{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>MikroTik routers</h1><p class="sub">Drag rows within a group to change their upgrade order; # shows the global order. Tick <strong>Test</strong> on easy-to-reach routers to use them for staged rollouts.</p></div>
+  <div class="actions"><button class="btn primary" onclick="openDialog('enroll')">+ Enroll router</button></div>
+</div>
+
+<div class="panel">
+  <h2>Global RouterOS compliance version</h2>
+  <form method="post" action="/routers/compliance" class="toolbar" onsubmit="return confirm('Change the approved RouterOS version for all routers without an override?')">
+    <label for="global-version">Approved version</label><input id="global-version" name="version" value="{{ global_target or '' }}" placeholder="Latest (automatic)" list="known-versions">
+    <datalist id="known-versions">{% set known = (devs | map(attribute='installed') | select | list) + (devs | map(attribute='latest') | select | list) + (devs | map(attribute='effective_target') | select | list) %}{% for v in known | unique | sort %}<option value="{{ v }}">{% endfor %}</datalist>
+    <button class="btn primary">Save compliance version</button>
+  </form>
+  <p class="muted small">Blank follows the channel latest. A fixed version prevents automatic installation of newer releases. Groups and individual routers can override it (router takes precedence). Newer releases are reported once via Telegram when notifications are enabled.</p>
+  <div class="small"><strong>Approved versions:</strong> {% for version, members in devs | selectattr('effective_target') | groupby('effective_target') %}<span class="badge" style="margin-right:6px">{{ version }} ({{ members | length }} router{{ 's' if members | length != 1 }})</span>{% else %}<span class="muted">No known targets</span>{% endfor %}</div>
+</div>
+
+{% set active = rollouts | selectattr('stage', 'in', ['canary','soaking','checking','awaiting_approval','approved','rolling']) | list %}
+{% if active %}
+<div class="panel">
+  <h2>Active rollout{{ 's' if active|length > 1 }}</h2>
+  {% for r in active %}
+  <div style="display:flex;gap:16px;align-items:flex-start;justify-content:space-between;{{ 'border-top:1px solid var(--line);padding-top:12px;margin-top:12px' if not loop.first }}">
+    <div>
+      <strong>#{{ r.id }} {{ r.label }}</strong> <span class="badge b-{{ 'waiting' if r.stage in ['soaking','awaiting_approval'] else 'running' }}">{{ r.stage | replace('_',' ') }}</span>
+      <div class="small" style="margin-top:4px">Target: {% for ch, v in r.pins.items() %}<span class="mono">{{ v }}</span> ({{ ch }}){{ ', ' if not loop.last }}{% endfor %}</div>
+      <div class="small muted">Stage 1 (test): {{ r.canaries | join(', ') }}</div>
+      <div class="small muted">Stage 2: {{ r.rest | join(' → ') or '—' }}</div>
+      {% if r.message %}<div class="small" style="margin-top:4px">{{ r.message }}</div>{% endif %}
+    </div>
+    <div class="actions">
+      {% if r.stage in ['soaking', 'awaiting_approval'] %}
+      <form method="post" action="/rollouts/{{ r.id }}/promote" class="inline" onsubmit="return confirm('Skip the rest of the soak and run the health check + stage 2 now?')"><button class="btn sm">Promote now</button></form>
+      {% endif %}
+      <form method="post" action="/rollouts/{{ r.id }}/cancel" class="inline" onsubmit="return confirm('Cancel rollout #{{ r.id }}? Routers already upgraded stay upgraded.')"><button class="btn sm danger">Cancel</button></form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<form id="batch" method="post" action="/routers/batch">
+<div class="panel tight">
+  <div class="toolbar">
+    <button class="btn" name="action" value="check" data-needs-selection>Check selected</button>
+    <button class="btn primary" name="action" value="rollout" data-needs-selection
+      {% set when = 'after approval' if promote == 'approval' else 'automatically' %}
+      onclick="return confirm('Start a staged rollout? Test routers first, then a {{ soak }}h soak + health check, then the rest {{ when }}.')">Staged rollout (test routers first)</button>
+    <button class="btn" name="action" value="update" data-needs-selection onclick="return confirmUpdate(this.form, 'router(s)')">Update now, in order</button>
+    <label class="check" style="margin:0"><input type="checkbox" name="halt" value="1" checked> Halt on first failure</label>
+    <label class="check" style="margin:0"><input type="checkbox" name="approval" value="1" {{ 'checked' if tg_approve_manual }}> Ask for approval first</label>
+    <span class="spacer"></span>
+    <span id="ordersaved" class="small muted"></span>
+  </div>
+  {% if devs %}
+  <div class="toolbar"><label class="check"><input type="checkbox" data-select-all onclick="toggleAll(this,'ids')"> Select all devices</label></div>
+  {% for section in sections %}
+  <section class="inventory-group" data-group-name="{{ section.name }}">
+    <div class="toolbar group-heading"><strong>{{ section.name }}</strong><span class="small muted">{{ section.members|length }} devices</span><span class="spacer"></span>
+      <button type="button" class="btn sm" onclick="groupAction(this, 'check')">Check group</button>
+      <button type="button" class="btn sm primary" onclick="groupAction(this, 'update')">Upgrade group</button>
+      <button type="button" class="btn sm" onclick="groupAction(this, 'rollout')">Staged group rollout</button>
+    </div>
+    <div class="inventory-table">
+  <table>
+    <thead><tr><th style="width:30px"><input type="checkbox" data-select-group aria-label="Select group" onclick="toggleGroup(this)"></th><th style="width:44px">#</th><th style="width:50px" title="Test router: upgraded first in staged rollouts">Test</th>
+      <th>Router</th><th>Model</th><th>Group / channel</th><th>Status</th><th>Installed</th><th>Compliant version</th><th>Latest</th><th>Firmware</th><th>Checked</th></tr></thead>
+    <tbody class="router-order">
+    {% for d in section.members %}
+      <tr draggable="true" data-id="{{ d.id }}" data-rank="{{ d.display_rank }}">
+        <td><input type="checkbox" name="ids" value="{{ d.id }}"></td>
+        <td class="muted" style="cursor:grab" title="Drag to reorder">⠿ <span class="pos">{{ d.display_rank }}</span></td>
+        <td><label class="switch"><input type="checkbox" {{ 'checked' if d.canary }} onchange="toggleCanary(this, {{ d.id }})"><span></span></label></td>
+        <td><a href="/routers/{{ d.id }}">{{ d.name }}</a><div class="small muted mono">{{ d.address }}</div></td>
+        <td class="small">{{ d.model or d.board or '—' }}</td>
+        <td class="small">{{ d.group_name or '—' }}<div class="muted">{{ d.mt_channel or d.channel or '' }}</div></td>
+        <td><span class="badge b-{{ "Firmware update required" if d.status == "noncompliant" and d.installed and d.installed == d.effective_target and d.mt_firmware and d.routerboard and d.fw_current and d.fw_upgrade and d.fw_current != d.fw_upgrade else d.status }}" title="{{ d.error or '' }}">{{ "Firmware update required" if d.status == "noncompliant" and d.installed and d.installed == d.effective_target and d.mt_firmware and d.routerboard and d.fw_current and d.fw_upgrade and d.fw_current != d.fw_upgrade else d.status }}</span></td>
+        <td class="mono">{{ d.installed or '—' }}</td>
+        <td class="mono">{{ d.effective_target or '—' }}<div class="small muted">{{ d.policy_source }}</div></td><td class="mono">{{ d.latest or '—' }}{% if d.newer_available %}<div class="small">Newer release available</div>{% elif d.newer_than_global %}<div class="small muted">Newer than global target</div>{% endif %}</td>
+        <td class="mono small">{% if d.routerboard and d.fw_current %}{{ d.fw_current }}{% if d.fw_current != d.fw_upgrade %} → {{ d.fw_upgrade }}{% endif %}{% else %}<span class="muted">n/a</span>{% endif %}</td>
+        <td class="small muted">{{ d.last_check | ago }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+    </div>
+  </section>
+  {% endfor %}
+  <div class="note" style="margin:12px 18px">
+    Every upgrade: optional server backup (<code>.backup</code> + <code>.rsc</code>, last 2 per router; temporary router copies removed after verified transfer) → install RouterOS → wait for it to come back →
+    RouterBOARD firmware → reboot → verify. <strong>If a router doesn't come back, everything stops</strong> and you get an alert.
+    Staged rollouts pin the exact version the test routers ran. If MikroTik releases a newer one mid-soak, stage 2 won't install it untested.
+  </div>
+  {% else %}<div class="empty">No routers yet. Click <strong>Enroll router</strong>.</div>{% endif %}
+</div>
+</form>
+
+{% set past = rollouts | rejectattr('stage', 'in', ['canary','soaking','checking','awaiting_approval','approved','rolling']) | list %}
+{% if past %}
+<div class="panel tight">
+  <h2>Rollout history</h2>
+  <table><thead><tr><th>#</th><th>Rollout</th><th>Target</th><th>Result</th><th>Notes</th><th>Started</th></tr></thead><tbody>
+  {% for r in past %}<tr><td>{{ r.id }}</td><td>{{ r.label }}</td><td class="mono small">{{ r.pins.values() | join(', ') }}</td>
+    <td><span class="badge b-{{ {'done':'success','halted':'failed','cancelled':'cancelled','superseded':'queued'}.get(r.stage, r.stage) }}">{{ r.stage }}</span></td>
+    <td class="small">{{ r.message or '' }}</td><td class="small muted">{{ r.created | ago }}</td></tr>{% endfor %}
+  </tbody></table>
+</div>
+{% endif %}
+
+<dialog id="enroll">
+  <form method="post" action="/routers/enroll">
+    <div class="dh"><h2>Enroll a MikroTik router</h2><button type="button" class="btn sm" onclick="closeDialog(this)">✕</button></div>
+    <div class="db">
+      <div class="row">
+        <div class="field"><label>Display name</label><input type="text" name="name" placeholder="defaults to the router identity"></div>
+        <div class="field"><label>Group (sets the update channel)</label><select name="group_id">{% for g in groups %}<option value="{{ g.id }}">{{ g.name }} ({{ g.mt_channel }})</option>{% endfor %}</select></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Address</label><input type="text" name="address" required placeholder="192.168.88.1"></div>
+        <div class="field"><label>Connect via</label><select name="transport">
+          <option value="auto">Auto (REST, fall back to SSH)</option><option value="rest">REST API only (v7.1+)</option><option value="ssh">SSH only (v6 / v7)</option></select></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Admin username</label><input type="text" name="username" required value="admin"></div>
+        <div class="field"><label>Admin password</label><input type="password" name="password" autocomplete="off"></div>
+      </div>
+      <details><summary>Ports &amp; TLS</summary>
+        <div class="row three">
+          <div class="field"><label>REST scheme</label><select name="rest_scheme"><option>https</option><option>http</option></select></div>
+          <div class="field"><label>REST port</label><input type="number" name="rest_port" placeholder="443 / 80"></div>
+          <div class="field"><label>SSH port</label><input type="number" name="ssh_port" value="22"></div>
+        </div>
+        <label class="check"><input type="checkbox" name="verify_tls" value="1"> Verify TLS certificate (leave off for the router's self-signed cert)</label>
+      </details>
+      <label class="check"><input type="checkbox" name="create_user" value="1" checked> Create a dedicated <code>{{ MT_SERVICE_USER }}</code> user with a random password (recommended)</label>
+      <div class="note">Your admin password is used once to create the service user and is then discarded. The service user's password is
+        stored encrypted (key in <code>/data/secret.key</code>). REST needs the <code>www-ssl</code> (or <code>www</code>) service enabled. SSH works on any version.</div>
+    </div>
+    <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn primary">Enroll</button></div>
+  </form>
+</dialog>
+
+<script>
+async function toggleCanary(cb, id) {
+  try { await postJSON(`/api/routers/${id}/canary`, { enabled: cb.checked }); }
+  catch (e) { cb.checked = !cb.checked; alert(e.message); }
+}
+(function () {
+  let saving = false;
+  document.querySelectorAll('.router-order').forEach(tbody => {
+    let dragging = null;
+    tbody.addEventListener('dragstart', e => {
+      if (saving) { e.preventDefault(); return; }
+      dragging = e.target.closest('tr[data-id]');
+      if (dragging) dragging.style.opacity = .4;
+    });
+    tbody.addEventListener('dragover', e => {
+      if (!dragging) return;
+      const row = e.target.closest('tr[data-id]');
+      if (!row || row === dragging || row.parentNode !== tbody) return;
+      e.preventDefault();
+      const after = e.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2;
+      tbody.insertBefore(dragging, after ? row.nextSibling : row);
+    });
+    tbody.addEventListener('dragend', async () => {
+      if (!dragging) return;
+      dragging.style.opacity = 1; dragging = null;
+      const rows = [...tbody.querySelectorAll('tr[data-id]')];
+      const slots = rows.map(r => Number(r.dataset.rank)).sort((a,b) => a-b);
+      rows.forEach((r,i) => { r.dataset.rank = slots[i]; r.querySelector('.pos').textContent = slots[i]; });
+      const ids = [...document.querySelectorAll('.router-order tr[data-id]')]
+        .sort((a,b) => Number(a.dataset.rank)-Number(b.dataset.rank)).map(r => r.dataset.id);
+      saving = true;
+      try {
+        await postJSON('/api/routers/order', {ids});
+        const m = document.getElementById('ordersaved'); m.textContent = 'Order saved';
+      } catch (e) { alert('Could not save order: ' + e.message); location.reload(); }
+      finally { saving = false; }
+    });
+  });
+})();
+</script>
+{% endblock %}

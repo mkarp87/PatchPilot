@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Job #{{ j.id }}{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>#{{ j.id }} {{ j.title }} <span id="status" class="badge b-{{ j.status }}">{{ j.status }}</span></h1>
+    <p class="sub">Queued {{ j.created | ago }}{% if j.started %} · started {{ j.started | ago }}{% endif %}</p></div>
+  <div class="actions">
+    <form method="post" action="/jobs/{{ j.id }}/cancel" class="inline"><button id="cancel" class="btn danger"
+      onclick="return confirm('Cancel? A host that is mid-update finishes its current step; the batch stops before the next host.')">Cancel</button></form>
+  </div>
+</div>
+<div id="approvals">
+{% for a in approvals %}
+  <div class="approval">
+    <strong>Approval #{{ a.id }}: {{ a.title }}</strong> <span class="badge b-{{ 'waiting' if a.status == 'pending' else a.status }}">{{ a.status }}</span>
+    <div class="body">{{ a.body | safe }}</div>
+    {% if a.buttons %}
+      <div class="actions">{% for b in a.buttons %}{% set dec = b.callback_data.split(':')[2] %}
+        <form method="post" action="/approvals/{{ a.id }}/{{ dec }}" class="inline"><button class="btn {{ 'primary' if dec == 'now' else 'danger' if dec == 'deny' else '' }}">{{ b.text }}</button></form>{% endfor %}</div>
+    {% elif a.decided_by %}<div class="small muted">by {{ a.decided_by }} {{ a.decided_at | ago }}{% if a.fired_job_id %} → <a href="/jobs/{{ a.fired_job_id }}">job #{{ a.fired_job_id }}</a>{% endif %}</div>{% endif %}
+  </div>
+{% endfor %}
+</div>
+{% if j.kind == 'maint-cleanup-preview' %}
+<div class="panel"><h2>Docker cleanup preview</h2>
+{% if cleanup_preview and cleanup_preview.expires > now_ts %}
+<p>Minimum age: {{ cleanup_preview.policy.hours }} hours. Only listed resources will be attempted, except build cache (policy-based). Preview expires after 15 minutes.</p>
+<table><thead><tr><th>Type</th><th>Name</th><th>ID</th><th>Created</th><th>Image size (bytes)</th></tr></thead><tbody>
+{% for item in cleanup_preview.plan['items'] %}<tr><td>{{ item.kind }}</td><td>{{ item.name }}</td><td class="mono small">{{ item.id }}</td><td>{{ item.created }}</td><td>{{ item.size if item.size is not none else '—' }}</td></tr>{% endfor %}</tbody></table>
+{% if cleanup_preview.plan.cache is not none %}<p class="note">Build cache: Docker does not offer an exact dry run. Confirmation authorizes pruning all eligible unused cache matching the age filter at execution time.</p><pre class="log">{{ cleanup_preview.plan.cache }}</pre>{% endif %}
+{% if cleanup_preview.plan['items'] or cleanup_preview.plan.cache is not none %}<p class="note">Deletion is irreversible. Stopped containers may contain data; volumes may contain persistent application data.</p><form method="post" action="/jobs/{{ j.id }}/cleanup-confirm"><button class="btn danger" onclick="return confirm('Delete the reviewed Docker resources?')">Confirm cleanup</button></form>{% else %}<p>No eligible resources.</p>{% endif %}
+{% else %}<p>Refresh after the preview job succeeds. Expired or consumed previews require a new preview.</p><a class="btn" href="/jobs/{{ j.id }}">Refresh preview</a>{% endif %}</div>
+{% endif %}
+<pre id="log" class="log"></pre>
+<script>tailJob({{ j.id }});</script>
+{% endblock %}

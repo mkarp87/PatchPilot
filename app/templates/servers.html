@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Linux servers{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>Linux servers</h1><p class="sub">Debian / Ubuntu hosts managed over SSH as <code>{{ SERVICE_USER }}</code>.</p></div>
+  <div class="actions"><button class="btn primary" onclick="openDialog('enroll')">+ Enroll server</button></div>
+</div>
+
+<form id="batch" method="post" action="/servers/batch">
+<div class="panel tight">
+  <div class="toolbar">
+    <button class="btn" name="action" value="check" data-needs-selection>Check selected</button>
+    <button class="btn primary" name="action" value="update" data-needs-selection onclick="return confirmUpdate(this.form, 'server(s)')">Update selected one at a time</button>
+    <span class="spacer"></span>
+  </div>
+  <div class="toolbar" style="padding-top:8px;padding-bottom:8px">
+    {% include "_update_opts.html" %}
+    <label class="check" style="margin:0"><input type="checkbox" name="halt" value="1" checked> Halt on first failure</label>
+    <span class="spacer"></span>
+    <span class="small muted">Alphabetical, one at a time: upgrade → reboot → wait → autoremove → containers</span>
+  </div>
+  {% if hosts %}
+  <div class="toolbar"><label class="check"><input type="checkbox" data-select-all onclick="toggleAll(this,'ids')"> Select all devices</label></div>
+  {% for section in sections %}
+  <section class="inventory-group" data-group-name="{{ section.name }}">
+    <div class="toolbar group-heading"><strong>{{ section.name }}</strong><span class="small muted">{{ section.members|length }} devices</span><span class="spacer"></span>
+      <button type="button" class="btn sm" onclick="groupAction(this, 'check')">Check group</button>
+      <button type="button" class="btn sm primary" onclick="groupAction(this, 'update')">Upgrade group</button>
+    </div>
+    <div class="inventory-table">
+  <table>
+    <thead><tr><th style="width:30px"><input type="checkbox" data-select-group aria-label="Select group" onclick="toggleGroup(this)"></th><th>Server</th><th>Address</th>
+      <th>Group</th><th>Status</th><th class="num">Pending</th><th class="num">Security</th><th>Reboot</th><th>Containers</th><th>Checked</th></tr></thead>
+    <tbody>
+    {% for h in section.members %}{% set c = cmap.get(h.id) %}
+      <tr>
+        <td><input type="checkbox" name="ids" value="{{ h.id }}"></td>
+        <td><a href="/servers/{{ h.id }}">{{ h.name }}</a></td>
+        <td class="mono small">{{ h.address }}{% if h.port != 22 %}:{{ h.port }}{% endif %}</td>
+        <td class="small">{{ h.group_name or '—' }}</td>
+        <td><span class="badge b-{{ h.status }}" title="{{ h.error or '' }}">{{ h.status }}</span></td>
+        <td class="num">{{ h.pending_count if h.pending_count is not none else '—' }}</td>
+        <td class="num">{{ h.security_count or 0 }}</td>
+        <td>{% if h.reboot_required %}<span class="badge b-reboot">required</span>{% endif %}</td>
+        <td class="small">{% if c %}{{ c.total }} found · {{ c.selected or 0 }} selected{% if c.outdated %} · <span class="badge b-outdated">{{ c.outdated }} outdated</span>{% endif %}{% elif not h.docker_enabled %}<span class="muted">off</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="small muted">{{ h.last_check | ago }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+    </div>
+  </section>
+  {% endfor %}
+  {% else %}<div class="empty">No servers enrolled yet. Click <strong>Enroll server</strong> to add one.</div>{% endif %}
+</div>
+</form>
+
+<dialog id="enroll">
+  <form method="post" action="/servers/enroll">
+    <div class="dh"><h2>Enroll a Linux server</h2><button type="button" class="btn sm" onclick="closeDialog(this)">✕</button></div>
+    <div class="db">
+      <div class="row">
+        <div class="field"><label>Display name</label><input type="text" name="name" placeholder="e.g. plex-01"></div>
+        <div class="field"><label>Group</label><select name="group_id">{% for g in groups %}<option value="{{ g.id }}">{{ g.name }}</option>{% endfor %}</select></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Address (IP or hostname)</label><input type="text" name="address" required placeholder="192.168.1.20"></div>
+        <div class="field"><label>SSH port</label><input type="number" name="port" value="22"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>SSH username</label><input type="text" name="username" required placeholder="your admin user (or root)"></div>
+        <div class="field"><label>SSH password</label><input type="password" name="password" autocomplete="off"></div>
+      </div>
+      <div class="field"><label>sudo password</label><input type="password" name="sudo_password" autocomplete="off">
+        <div class="hint">Leave blank if it's the same as the SSH password, or if you log in as root.</div></div>
+      <details><summary>Use an SSH private key instead of a password</summary>
+        <div class="field"><label>Private key (OpenSSH / PEM)</label><textarea name="private_key" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+        <div class="hint">If the key has a passphrase, put it in the SSH password field.</div></div>
+      </details>
+      <label class="check"><input type="checkbox" name="docker_enabled" value="1" checked> Manage Docker containers on this host</label>
+      <div class="note">
+        PatchPilot will create a <code>{{ SERVICE_USER }}</code> account, install its SSH key, and add
+        <code>/etc/sudoers.d/{{ SERVICE_USER }}</code> allowing <em>only</em> the exact apt-get / dpkg / reboot commands it runs
+        (plus <code>docker</code> if ticked). Your password is used once, over SSH, and never stored.
+        The host key is trusted on first connect and pinned after that.
+      </div>
+    </div>
+    <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn primary">Enroll</button></div>
+  </form>
+</dialog>
+{% endblock %}

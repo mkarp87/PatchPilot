@@ -1,0 +1,29 @@
+services:
+  patchpilot:
+    build: .
+    image: patchpilot:latest
+    container_name: patchpilot
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "8080:8080"            # bind to one LAN IP if you like: "192.168.1.50:8080:8080"
+    volumes:
+      - ./data:/data           # database, SSH key, encryption key - BACK THIS UP
+    environment:
+      TZ: America/Chicago      # initial default; override in Settings > Time zone
+    # Disable IPv6 inside the container by default. Remove this block to allow IPv6.
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+      net.ipv6.conf.lo.disable_ipv6: "1"
+    # Needed for the WireGuard VPN tunnels (they live only in this container's network namespace).
+    cap_add:
+      - NET_ADMIN
+    # Only needed if the Proxmox host has no WireGuard kernel module (userspace fallback).
+    # Uncomment if /dev/net/tun exists in your LXC/VM:
+    # devices:
+    #   - /dev/net/tun:/dev/net/tun

@@ -1,0 +1,10 @@
+---
+- name: PatchPilot Docker cleanup
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Docker cleanup
+      ansible.builtin.script: "files/pp_agent.py cleanup {{ pp_cleanup_b64 }}"
+      args:
+        executable: python3
+      changed_when: pp_cleanup_apply | bool

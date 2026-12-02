@@ -1,0 +1,34 @@
+---
+# Reboot phase (used when reboots are held for approval):
+#   reboot (per mode) -> wait until back -> wait for boot to finish -> apt autoremove
+- name: PatchPilot reboot phase
+  hosts: all
+  gather_facts: false
+  environment:
+    LC_ALL: C
+    DEBIAN_FRONTEND: noninteractive
+    NEEDRESTART_MODE: a
+  tasks:
+    - name: Check whether a reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: pp_reboot_flag
+
+    - name: Reboot and wait for the host to come back
+      ansible.builtin.reboot:
+        reboot_command: "{{ pp_cmd_reboot }}"
+        reboot_timeout: "{{ pp_reboot_timeout | int }}"
+        connect_timeout: 15
+      when: pp_reboot_mode == 'always' or (pp_reboot_mode == 'required' and pp_reboot_flag.stat.exists)
+      register: pp_rebooted
+
+    - name: Wait for boot to finish
+      ansible.builtin.command: timeout 300 systemctl is-system-running --wait
+      changed_when: false
+      failed_when: false
+      when: pp_rebooted is not skipped
+
+    - name: Remove packages that are no longer needed
+      ansible.builtin.command: "{{ pp_cmd_autoremove }}"
+      register: pp_autoremove_out
+      changed_when: "'0 to remove' not in pp_autoremove_out.stdout"

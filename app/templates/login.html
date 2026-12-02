@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PatchPilot · {{ 'Setup' if setup else 'Log in' }}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="login-wrap">
+  <div class="panel login">
+    <div class="brand" style="padding:0 0 14px"><span class="logo">⇡</span> PatchPilot</div>
+    {% if setup %}
+      <h2>Create the admin account</h2>
+      <p class="muted small">First run. This is the only login for the web GUI.</p>
+    {% else %}
+      <h2>Log in</h2>
+    {% endif %}
+    {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+    <form method="post" action="{{ '/setup' if setup else '/login' }}">
+      <div class="field"><label>Username</label><input type="text" name="username" value="{{ 'admin' if setup else '' }}" required autofocus></div>
+      <div class="field"><label>Password</label><input type="password" name="password" required></div>
+      {% if setup %}
+      <div class="field"><label>Repeat password</label><input type="password" name="password2" required>
+        <div class="hint">At least 10 characters.</div></div>
+      {% endif %}
+      <button class="btn primary" style="width:100%;justify-content:center">{{ 'Create account' if setup else 'Log in' }}</button>
+    </form>
+  </div>
+</div>
+</body>
+</html>

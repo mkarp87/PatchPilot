@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Settings</h1></div></div>
+{% if msg %}<div class="{{ 'alert' if 'error' in msg.lower() or 'wrong' in msg.lower() or 'must' in msg.lower() else 'flash' }}">{{ msg }}</div>{% endif %}
+
+<form method="post" action="/settings/timezone" class="panel" id="timezone">
+  <h2>Time zone</h2>
+  <div class="field"><label for="timezone-name">Application time zone</label>
+    <select id="timezone-name" name="timezone_name" required>
+    {% for zone in timezone_choices %}<option value="{{ zone }}" {{ 'selected' if zone == app_timezone }}>{{ zone }}</option>{% endfor %}
+    </select></div>
+  <p class="note">Maintenance windows and the daily report use this local time, including daylight saving changes. Saving changes future scheduled windows immediately. Already approved jobs retain their original execution time. Existing log lines are unchanged.</p>
+  <button class="btn primary">Save time zone</button>
+</form>
+<div class="grid two">
+<form method="post" action="/settings" class="panel">
+  <h2>Checks &amp; timeouts</h2>
+  <div class="field"><label>Automatic status check every (hours, 0 = off)</label><input type="number" step="0.5" name="check_interval_hours" value="{{ interval }}"></div>
+  <div class="field"><label>Linux reboot timeout (seconds)</label><input type="number" name="reboot_timeout" value="{{ reboot_timeout }}">
+    <div class="hint">How long to wait for a server to come back before the update counts as failed.</div></div>
+  <div class="field"><label>MikroTik reboot timeout (seconds)</label><input type="number" name="mt_reboot_timeout" value="{{ mt_reboot_timeout }}">
+    <div class="hint">If a router is still offline after this, it counts as <strong>lost</strong> and all router updates stop.</div></div>
+  <h2 style="margin-top:18px">Staged MikroTik rollouts</h2>
+  <div class="field"><label>Soak period after the test routers (hours)</label><input type="number" step="0.5" name="mt_soak_hours" value="{{ mt_soak_hours }}"></div>
+  <div class="field"><label>After a healthy soak</label>
+    <select name="mt_promote"><option value="approval" {{ 'selected' if mt_promote == 'approval' }}>Ask for approval before upgrading the rest</option>
+      <option value="auto" {{ 'selected' if mt_promote == 'auto' }}>Upgrade the rest automatically</option></select></div>
+  <button class="btn primary">Save</button>
+</form>
+
+<div class="panel">
+  <h2>PatchPilot SSH public key</h2>
+  <p class="small muted">Installed for <code>{{ SERVICE_USER }}</code> on every enrolled server. Keep a backup of the <code>/data</code> volume. It holds the private key and the encryption key for router passwords.</p>
+  <textarea readonly style="min-height:70px">{{ pubkey }}</textarea>
+  <h2 style="margin-top:18px">Forget a stored host key</h2>
+  <p class="small muted">Use this when a server was rebuilt and its SSH host key changed (enrollment then fails with a host-key mismatch).</p>
+  <form method="post" action="/settings/forget-hostkey" class="row">
+    <div class="field"><label>Address</label><input type="text" name="address" required></div>
+    <div class="field"><label>Port</label><input type="number" name="port" value="22"></div>
+    <button class="btn">Forget host key</button>
+  </form>
+</div>
+</div>
+
+<form method="post" action="/settings/log-retention" class="panel" id="log-retention">
+  <h2>Application log retention</h2>
+  <div class="field"><label for="retention-days">Keep completed job logs (days)</label>
+    <input id="retention-days" type="number" name="days" min="1" max="90" step="1" required value="{{ log_retention_days }}"></div>
+  <p class="note">Default 14 days; allowed range 1-90. Older completed job output is permanently cleared after saving and daily thereafter. Job summaries and active jobs are preserved. Docker container logs are managed separately.</p>
+  <button class="btn primary">Save log retention</button>
+</form>
+
+<form method="post" action="/settings/docker-cleanup" class="panel" id="docker-cleanup">
+  <h2>Docker cleanup defaults</h2>
+  <p class="muted">Used for manual cleanup previews on managed servers. Updates no longer prune automatically.</p>
+  {% for key, label in cleanup_options.items() %}<label class="check"><input type="checkbox" name="{{ key }}" {{ 'checked' if cleanup_policy[key] }}> {{ label }}</label>{% endfor %}
+  <div class="field"><label>Minimum resource age (hours)</label><input type="number" name="hours" min="1" max="87600" required value="{{ cleanup_policy.hours }}"></div>
+  <p class="note">Age is creation time for containers, images, networks and volumes. Unknown ages are skipped. Build cache uses Docker's own age filter. Volume deletion can permanently destroy data.</p>
+  <button class="btn primary">Save cleanup defaults</button>
+</form>
+
+<form method="post" action="/settings/telegram" class="panel" id="telegram">
+  <h2>Telegram: notifications &amp; approvals</h2>
+  <div class="note">
+    1. In Telegram, message <strong>@BotFather</strong> → <code>/newbot</code> → copy the token below and save.<br>
+    2. Add the bot to your group, then send <code>/patchpilot</code> in the group.<br>
+    3. Reload this page: the group appears under "Chats seen". Copy its ID into Chat ID and save, then hit "Send test".<br>
+    Only outbound HTTPS to api.telegram.org is needed. No port forwarding.
+  </div>
+  <div class="row">
+    <div class="field"><label>Bot token {% if tg_token_set %}<span class="badge b-ok">saved</span>{% endif %}</label>
+      <input type="password" name="token" placeholder="{{ 'leave blank to keep the saved token' if tg_token_set else '123456:ABC-...' }}" autocomplete="off">
+      {% if tg_token_set %}<label class="check" style="margin-top:6px"><input type="checkbox" name="clear_token" value="1"> Remove saved token</label>{% endif %}</div>
+    <div class="field"><label>Chat ID (the group)</label><input type="text" name="chat_id" value="{{ tg.chat_id }}" placeholder="-100123456789">
+      {% if chats %}<div class="hint">Chats seen: {% for cid, title in chats.items() %}<a href="#" onclick="this.closest('.field').querySelector('input').value='{{ cid }}';return false">{{ title }} ({{ cid }})</a>{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}</div>
+  </div>
+  <div class="field"><label>Who may approve (Telegram user IDs, comma separated; blank = anyone in the group)</label>
+    <input type="text" name="allowed_users" value="{{ tg.allowed | join(', ') }}" placeholder="12345678, 87654321">
+    <div class="hint">If someone else presses a button, the bot replies with their ID so you can add it here. Telegram update commands require an explicit allowed user ID; blank disables update commands.</div></div>
+  <div class="row">
+    <div class="field"><label>What needs approval</label>
+      <select name="scope">
+        <option value="reboots" {{ 'selected' if tg.scope == 'reboots' }}>Reboots only: upgrade now, hold reboots for approval</option>
+        <option value="batch" {{ 'selected' if tg.scope == 'batch' }}>Whole batch: change nothing until approved</option>
+      </select>
+      <div class="hint">"Reboots only" applies to Linux. Router upgrades always reboot, so they always need approval for the whole batch.
+        Heads-up: during upgrades, needrestart may restart services that use updated libraries.</div></div>
+    <div class="field"><label>Expire unanswered requests after (days, 0 = never)</label><input type="number" name="expire_days" value="{{ tg.expire_days }}">
+      <div class="hint">Requests wait for you, so other jobs keep running. A newer request for the same group replaces an older one.</div></div>
+  </div>
+  <label class="check"><input type="checkbox" name="approve_scheduled" value="1" {{ 'checked' if tg.approve_scheduled }}> Require approval for scheduled maintenance windows</label>
+  <label class="check"><input type="checkbox" name="approve_manual" value="1" {{ 'checked' if tg.approve_manual }}> Tick "Ask for approval first" by default on manual updates</label>
+  <label class="check"><input type="checkbox" name="notify" value="1" {{ 'checked' if tg.notify }}> Send notifications (batch results, failures, routers lost, VPN down)</label>
+  <div class="actions" style="margin-top:10px">
+    <button class="btn primary">Save Telegram settings</button>
+    <button class="btn" formaction="/settings/telegram/test" {{ 'disabled' if not tg_on }}>Send test</button>
+    <span class="small muted">In the group, <code>/status</code> replies with a fleet summary.</span>
+  </div>
+</form>
+
+<form method="post" action="/settings/password" class="panel" style="max-width:520px">
+  <h2>Change admin password</h2>
+  <div class="field"><label>Current password</label><input type="password" name="current" required></div>
+  <div class="row"><div class="field"><label>New password</label><input type="password" name="new" required></div>
+    <div class="field"><label>Repeat</label><input type="password" name="new2" required></div></div>
+  <button class="btn">Change password</button>
+</form>
+{% endblock %}
