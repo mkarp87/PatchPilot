@@ -14,7 +14,7 @@ CONFIG = Path('/etc/patchpilot/host-network.json')
 STATE = Path('/var/lib/patchpilot-network/state.json')
 SOCKET = '/run/patchpilot-network/control.sock'
 PROTO = '242'
-VERSION = '2.0.1'
+VERSION = '2.0.2'
 RESTORE_ERRORS = {}
 
 

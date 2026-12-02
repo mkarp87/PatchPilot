@@ -235,7 +235,7 @@ class SshTransport:
         if ext == "backup":
             self.run(f"/system backup save name={name} dont-encrypt=yes", timeout=120)
         else:
-            self.run(f"/export file={name}", timeout=120)
+            self.run(f"/export file={name}", timeout=300)
 
     def install(self):
         try:
@@ -606,8 +606,11 @@ def update_device(job, dev_id, target_version=None, rollout_id=None):
             try:
                 ssh = t if isinstance(t, SshTransport) else SshTransport(
                     dev, dev["username"], security.decrypt(dev["password_enc"]))
+                # RouterOS REST has a hard 60-second command limit. Backup
+                # generation can exceed it, and SSH is already required for SFTP.
+                job.log("  backup generation via SSH; transfer via SFTP")
                 with ssh.client.open_sftp() as sftp:
-                    router_backups.archive(dev_id, t, sftp, job.log)
+                    router_backups.archive(dev_id, ssh, sftp, job.log)
             except Exception as e:
                 t.close()
                 raise MTError(f"Pre-upgrade backup failed; upgrade skipped: {e}") from e

@@ -96,7 +96,7 @@ firmware matching. If the router can't reach MikroTik itself, PatchPilot asks `u
 **Each router upgrade:** optional backup (`.backup` + `.rsc` archived on the server) → install RouterOS → wait for it to come
 back → firmware upgrade → reboot → verify.
 
-- **Router backups:** enable or disable per group under Groups. Enabled backups require SSH/SFTP access even for REST-managed routers. Files are generated and downloaded one at a time, verified by size, and removed from the router before the firmware download. The last two complete pairs per router ID are stored in `./data/router-backups/<router-id>/` (container `/data/router-backups/`). Backup files are sensitive and stored unencrypted with restricted local permissions; protect the data volume. Transfer or cleanup failures stop that router's upgrade; incomplete server archives and any untransferred router files are retained for investigation. Existing router files are not automatically deleted.
+- **Router backups:** enable or disable per group under Groups. Enabled backups require SSH/SFTP access even for REST-managed routers. Files are generated over SSH (including for REST maintenance) and downloaded one at a time, verified by size, and removed from the router before the firmware download. The last two complete pairs per router ID are stored in `./data/router-backups/<router-id>/` (container `/data/router-backups/`). Backup files are sensitive and stored unencrypted with restricted local permissions; protect the data volume. Transfer or cleanup failures stop that router's upgrade; incomplete server archives and any untransferred router files are retained for investigation. Existing router files are not automatically deleted.
 - **Upgrade order:** drag rows on the Routers page. Every batch and rollout follows that order.
 - **A router that doesn't come back stops everything**, whatever the halt setting, and sends an urgent Telegram alert.
   The timeout is *Settings → MikroTik reboot timeout* (default 15 min).
@@ -402,7 +402,7 @@ with this release (preserving data and local Compose settings), and run
 custom Dockerfile, ensure Uvicorn uses `--no-proxy-headers`.
 
 ### Router maintenance transport
-MikroTik routers > Maintenance transport defaults to SSH for router upgrades, firmware, reboot and maintenance verification, independent of inventory monitoring transport. Auto and REST are opt-in; backups still require SFTP. Auto only falls back at connection time, never replays an upgrade command.
+MikroTik routers > Maintenance transport defaults to SSH for router upgrades, firmware, reboot and maintenance verification, independent of inventory monitoring transport. Auto and REST are opt-in; backups use SSH for generation and SFTP for transfer. Auto only falls back at connection time, never replays an upgrade command.
 
 ## Restricted host network controller (optional, Linux systemd)
 
@@ -556,3 +556,8 @@ The included tests exercise stale certificate recovery, certificate reuse and re
 ## Release 2.0.1
 
 Detect the HTTPS source restriction property from service detail, prefer available-from on RouterOS 7.24 and later, and verify the restriction before enabling HTTPS. Existing certificates and rollback protections retained.
+
+
+## Release 2.0.2
+
+Generate both pre-upgrade backup files over the existing SSH/SFTP connection instead of REST, avoiding the RouterOS 60-second REST command limit. Allow 300 seconds of SSH channel inactivity for configuration export. The selected maintenance transport, backup verification, retention and halt-on-failure behavior are unchanged.
