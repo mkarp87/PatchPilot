@@ -136,3 +136,20 @@ pre.log .e { color: var(--bad); } pre.log .h { color: var(--accent); font-weight
 .inventory-group { margin: 12px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .group-heading { background: var(--panel2); }
 .inventory-table { overflow-x: auto; }
+
+/* Administration settings: stable anchors and readable grouping. */
+.settings-nav { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 24px; }
+.settings-nav a { border:1px solid var(--line); padding:8px 12px; border-radius:8px; background:var(--panel); }
+.settings-section { margin-bottom:26px; scroll-margin-top:18px; }
+.settings-section > h2 { font-size:18px; margin:0 0 10px; }
+.settings-subsection { border-top:1px solid var(--line); padding-top:14px; margin-top:14px; min-width:0; }
+.settings-subsection h3 { margin:0 0 10px; font-size:14px; }
+.routing-table { overflow-x:auto; }
+.routing-output { white-space:pre-wrap; overflow-wrap:anywhere; max-height:360px; overflow:auto; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:12px; }
+
+/* 2.0 dashboard and bulk controls */
+.dashboard-section-title { margin: 0 0 12px; font-size: 16px; }
+.dashboard-inventory { overflow-x:auto; }
+.dashboard-inventory summary { padding:16px 18px; font-weight:600; cursor:pointer; }
+.bulk-edit { margin:12px; padding:14px; border:1px solid var(--line); border-radius:var(--radius); }
+.bulk-edit summary { font-weight:600; cursor:pointer; }

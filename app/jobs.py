@@ -76,3 +76,12 @@ def start_workers():
 
 def lane_busy(lane="maint") -> bool:
     return db.one("SELECT 1 FROM jobs WHERE status='running' AND kind LIKE ?", (f"{lane}%",)) is not None
+
+
+def clear_history():
+    """Remove terminal, unreferenced jobs; retain approval audit links and cleanup previews."""
+    with db.conn() as c:
+        return c.execute("""DELETE FROM jobs
+            WHERE status IN ('success','failed','cancelled','deferred')
+              AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.job_id=jobs.id OR a.fired_job_id=jobs.id)
+              AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.key='cleanup_preview_' || jobs.id)""").rowcount

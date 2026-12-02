@@ -1,29 +1,34 @@
+# Default deployment: host networking. Legacy bridge deployment is available separately.
+# Set PATCHPILOT_WEB_BIND to a specific LAN address in .env before starting.
 services:
   patchpilot:
     build: .
     image: patchpilot:latest
     container_name: patchpilot
     restart: unless-stopped
+    network_mode: host
+    cap_drop:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
-    ports:
-      - "8080:8080"            # bind to one LAN IP if you like: "192.168.1.50:8080:8080"
     volumes:
-      - ./data:/data           # database, SSH key, encryption key - BACK THIS UP
+      - ./data:/data
+      - /run/patchpilot-network:/run/patchpilot-network:ro
     environment:
-      TZ: America/Chicago      # initial default; override in Settings > Time zone
-    # Disable IPv6 inside the container by default. Remove this block to allow IPv6.
-    sysctls:
-      net.ipv6.conf.all.disable_ipv6: "1"
-      net.ipv6.conf.default.disable_ipv6: "1"
-      net.ipv6.conf.lo.disable_ipv6: "1"
-    # Needed for the WireGuard VPN tunnels (they live only in this container's network namespace).
-    cap_add:
-      - NET_ADMIN
-    # Only needed if the Proxmox host has no WireGuard kernel module (userspace fallback).
-    # Uncomment if /dev/net/tun exists in your LXC/VM:
-    # devices:
-    #   - /dev/net/tun:/dev/net/tun
+      PATCHPILOT_NETWORK_MODE: host
+      PATCHPILOT_WEB_BIND: ${PATCHPILOT_WEB_BIND:?Set a specific LAN IP in .env}
+      PATCHPILOT_WEB_PORT: ${PATCHPILOT_WEB_PORT:-8080}
+      PATCHPILOT_WEB_USE_ENV: ${PATCHPILOT_WEB_USE_ENV:-0}
+      PATCHPILOT_MANAGE_CONTAINER_ROUTES: "0"
+      TZ: America/Chicago
+    command: ["python", "-m", "app.host_entrypoint"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.host_entrypoint", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

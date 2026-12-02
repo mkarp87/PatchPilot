@@ -6,17 +6,8 @@
   <div class="actions"><button class="btn primary" onclick="openDialog('enroll')">+ Enroll router</button></div>
 </div>
 
-<div class="panel">
-  <h2>Global RouterOS compliance version</h2>
-  <form method="post" action="/routers/compliance" class="toolbar" onsubmit="return confirm('Change the approved RouterOS version for all routers without an override?')">
-    <label for="global-version">Approved version</label><input id="global-version" name="version" value="{{ global_target or '' }}" placeholder="Latest (automatic)" list="known-versions">
-    <datalist id="known-versions">{% set known = (devs | map(attribute='installed') | select | list) + (devs | map(attribute='latest') | select | list) + (devs | map(attribute='effective_target') | select | list) %}{% for v in known | unique | sort %}<option value="{{ v }}">{% endfor %}</datalist>
-    <button class="btn primary">Save compliance version</button>
-  </form>
-  <p class="muted small">Blank follows the channel latest. A fixed version prevents automatic installation of newer releases. Groups and individual routers can override it (router takes precedence). Newer releases are reported once via Telegram when notifications are enabled.</p>
-  <div class="small"><strong>Approved versions:</strong> {% for version, members in devs | selectattr('effective_target') | groupby('effective_target') %}<span class="badge" style="margin-right:6px">{{ version }} ({{ members | length }} router{{ 's' if members | length != 1 }})</span>{% else %}<span class="muted">No known targets</span>{% endfor %}</div>
-</div>
-
+{% if msg %}<div class="{{ 'alert' if 'invalid' in msg.lower() else 'flash' }}">{{ msg }}</div>{% endif %}
+<p><a href="/settings#global-router-settings">Global RouterOS settings</a></p>
 {% set active = rollouts | selectattr('stage', 'in', ['canary','soaking','checking','awaiting_approval','approved','rolling']) | list %}
 {% if active %}
 <div class="panel">
@@ -41,12 +32,15 @@
 </div>
 {% endif %}
 
-<form id="batch" method="post" action="/routers/batch">
+<form id="batch" method="post" action="/routers/batch"><input type="hidden" name="csrf" value="{{ network_csrf }}">
 <div class="panel tight">
   <div class="toolbar">
     <button class="btn" name="action" value="rest-diagnose" data-needs-selection>Diagnose REST</button>
     <button class="btn" name="action" value="rest-provision" data-needs-selection onclick="return confirm('Enable restricted HTTPS on selected routers?')">Provision / repair REST</button>
+    <button class="btn" name="action" value="secure-rest-settings" data-needs-selection onclick="return confirm('Set selected inventory entries to HTTPS with TLS verification? Router services, SSH transport and credentials are unchanged.')">Enable secure REST settings</button>
     <button class="btn" name="action" value="check" data-needs-selection>Check selected</button>
+    <button class="btn" name="action" value="cert-review" data-needs-selection>Review REST certificates</button>
+    <button class="btn" name="action" value="rest-renew" data-needs-selection onclick="return confirm('Renew selected PatchPilot-managed certificates only if due within 30 days? Existing certificates are retained for rollback.')">Renew due certificates</button>
     <button class="btn primary" name="action" value="rollout" data-needs-selection
       {% set when = 'after approval' if promote == 'approval' else 'automatically' %}
       onclick="return confirm('Start a staged rollout? Test routers first, then a {{ soak }}h soak + health check, then the rest {{ when }}.')">Staged rollout (test routers first)</button>
@@ -57,6 +51,10 @@
     <span id="ordersaved" class="small muted"></span>
   </div>
   {% if devs %}
+  <details class="bulk-edit"><summary>Bulk edit selected router settings</summary><p class="small muted">Only explicitly selected settings change. This edits the inventory, not RouterOS services or maintenance transport.</p>
+  <div class="row three"><div class="field"><label>Monitoring transport</label><select name="bulk_transport"><option value="">Unchanged</option><option value="auto">Auto</option><option value="ssh">SSH</option><option value="rest">REST</option></select></div><div class="field"><label>REST port</label><input name="bulk_rest_port" type="number" min="1" max="65535" placeholder="Unchanged"></div><div class="field"><label>SSH port</label><input name="bulk_ssh_port" type="number" min="1" max="65535" placeholder="Unchanged"></div></div>
+  <div class="row three"><div class="field"><label>HTTPS / TLS</label><select name="bulk_secure"><option value="">Unchanged</option><option value="yes">HTTPS with TLS verification</option></select></div><div class="field"><label>Router group</label><select name="bulk_group"><option value="">Unchanged</option><option value="none">No group</option>{% for g in groups %}<option value="{{ g.id }}">{{ g.name }}</option>{% endfor %}</select></div><div class="field"><label>Test router (canary)</label><select name="bulk_canary"><option value="">Unchanged</option><option value="yes">Enable</option><option value="no">Disable</option></select></div></div>
+  <button class="btn primary" name="action" value="bulk-settings" data-needs-selection onclick="return previewBulkRouterEdit(this.form)">Preview &amp; apply changes</button></details>
   <div class="toolbar"><label class="check"><input type="checkbox" data-select-all onclick="toggleAll(this,'ids')"> Select all devices</label></div>
   {% for section in sections %}
   <section class="inventory-group" data-group-name="{{ section.name }}">
@@ -134,7 +132,7 @@
           <div class="field"><label>REST port</label><input type="number" name="rest_port" placeholder="443 / 80"></div>
           <div class="field"><label>SSH port</label><input type="number" name="ssh_port" value="22"></div>
         </div>
-        <label class="check"><input type="checkbox" name="verify_tls" value="1"> Verify TLS certificate (leave off for the router's self-signed cert)</label>
+        <label class="check"><input type="checkbox" name="verify_tls" value="1" checked> Verify TLS certificate (recommended; REST provisioning establishes trust)</label>
       </details>
       <label class="check"><input type="checkbox" name="create_user" value="1" checked> Create a dedicated <code>{{ MT_SERVICE_USER }}</code> user with a random password (recommended)</label>
       <div class="note">Your admin password is used once to create the service user and is then discarded. The service user's password is

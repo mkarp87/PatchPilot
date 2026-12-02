@@ -11,6 +11,11 @@ _lock = threading.RLock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS network_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL,
+    actor TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS groups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,7 +76,7 @@ CREATE TABLE IF NOT EXISTS mikrotik_devices (
     transport TEXT DEFAULT 'auto',            -- auto | rest | ssh
     rest_scheme TEXT DEFAULT 'https',
     rest_port INTEGER DEFAULT 443,
-    verify_tls INTEGER DEFAULT 0,
+    verify_tls INTEGER DEFAULT 1,
     ssh_port INTEGER DEFAULT 22,
     username TEXT, password_enc TEXT,
     group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL,
@@ -173,7 +178,10 @@ def init():
             ('mikrotik_devices','health_summary','TEXT'),
             ('mikrotik_devices','rest_status','TEXT'),
             ('mikrotik_devices','rest_trust_pem','TEXT'),
+            ('mikrotik_devices','rest_ssh_hostkey','TEXT'),
+            ('mikrotik_devices','rest_pending_cert','TEXT'),
             ('mikrotik_devices','rest_attempt','REAL'),
+            ('mikrotik_devices','rest_certificate_expiry','TEXT'),
             ('mikrotik_devices','active_transport','TEXT'),
             ('mt_rollouts','health_baselines','TEXT'),
         ):
@@ -184,8 +192,8 @@ def init():
         if not c.execute("SELECT 1 FROM groups WHERE kind='mikrotik'").fetchone():
             c.execute("INSERT INTO groups(name, kind) VALUES ('Default routers','mikrotik')")
         # Any job left 'running' after a restart was interrupted.
-        c.execute("UPDATE jobs SET status='failed', log=log||'\n[interrupted by restart]' "
-                  "WHERE status IN ('running','queued','waiting')")
+        c.execute("UPDATE jobs SET status='failed', finished=COALESCE(finished, ?), log=log||'\n[interrupted by restart]' "
+                  "WHERE status IN ('running','queued','waiting')", (now(),))
         c.execute("UPDATE linux_hosts SET status='error', error='Update interrupted by restart' WHERE status='updating'")
         c.execute("UPDATE mikrotik_devices SET status='error', error='Update interrupted by restart' WHERE status='updating'")
 

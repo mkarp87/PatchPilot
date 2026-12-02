@@ -17,8 +17,8 @@
   </div>
 </div>
 
-<div class="grid cards">
-  <div class="card {{ 'ok' if stats.hosts and stats.hosts_ok == stats.hosts }}"><div class="k">Servers up to date</div>
+<h2 class="dashboard-section-title">Fleet health</h2><div class="grid cards">
+  <div class="card {{ 'ok' if stats.hosts and stats.hosts_ok == stats.hosts }}"><div class="k"><a href="/servers">Servers up to date</a></div>
     <div class="v">{{ stats.hosts_ok }}<small> / {{ stats.hosts }}</small></div>
     <div class="bar"><span style="width:{{ (100 * stats.hosts_ok / stats.hosts) if stats.hosts else 0 }}%"></span></div></div>
   <div class="card {{ 'warn' if stats.pkgs }}"><div class="k">Pending packages</div>
@@ -28,8 +28,9 @@
   <div class="card {{ 'warn' if stats.containers_outdated }}"><div class="k">Outdated containers</div>
     <div class="v">{{ stats.containers_outdated }}<small> / {{ stats.containers }}</small></div></div>
   <div class="card {{ 'ok' if stats.routers and stats.routers_ok == stats.routers else ('warn' if stats.routers_bad else '') }}">
-    <div class="k">Routers compliant</div><div class="v">{{ stats.routers_ok }}<small> / {{ stats.routers }}</small></div>
+    <div class="k"><a href="/routers">Routers compliant</a></div><div class="v">{{ stats.routers_ok }}<small> / {{ stats.routers }}</small></div>
     <div class="bar"><span style="width:{{ (100 * stats.routers_ok / stats.routers) if stats.routers else 0 }}%"></span></div></div>
+  {% if stats.certificates_expiring %}<div class="card warn"><div class="k"><a href="/routers">REST certificates expiring / expired</a></div><div class="v">{{ stats.certificates_expiring }}</div></div>{% endif %}
   {% if tunnels %}{% set vup = tunnels | selectattr('st.state', 'equalto', 'connected') | list | length %}
   <div class="card {{ 'ok' if vup == tunnels|length else 'warn' }}"><div class="k"><a href="/vpn" style="color:inherit">VPN tunnels up</a></div>
     <div class="v">{{ vup }}<small> / {{ tunnels|length }}</small></div></div>
@@ -39,8 +40,9 @@
   {% endif %}
 </div>
 
-<div class="panel tight">
-  <h2>Linux servers</h2>
+<div class="panel"><div class="head"><h2>Management network</h2><a class="btn sm" href="/routing">Manage routing</a></div><p>Release {{ release_version }} · {% if host_mode %}Controller: {{ host_controller.version if not host_controller.error else host_controller.error }} · {% if not host_controller.error %}{{ host_controller.state.routes|length }} recorded host routes · {{ host_controller.restore_errors|length }} restore errors · {% endif %}{% endif %}{{ 'Host network' if host_mode else 'Docker bridge network' }} · IPv4 forwarding: {{ network_info.forward4 }} · IPv6 forwarding: {{ network_info.forward6 }}</p><details><summary>Live interface details</summary><pre class="routing-output">{{ network_info.interfaces }}</pre></details></div>
+<details class="panel tight dashboard-inventory" open>
+  <summary>Linux servers · {{ hosts|length }}</summary>
   {% if hosts %}
   <table>
     <thead><tr><th>Server</th><th>Status</th><th>OS</th><th class="num">Pending</th><th class="num">Security</th>
@@ -63,14 +65,14 @@
     </tbody>
   </table>
   {% else %}<div class="empty">No servers yet. <a href="/servers">Enroll your first server →</a></div>{% endif %}
-</div>
+</details>
 
-<div class="panel tight">
-  <h2>MikroTik compliance</h2>
+<details class="panel tight dashboard-inventory" open>
+  <summary>MikroTik compliance · {{ routers|length }}</summary>
   {% if routers %}
   <table>
     <thead><tr><th>Router</th><th>Compliance</th><th>Model</th><th>Channel</th><th>Installed</th><th>Latest</th>
-      <th>Firmware</th><th>Uptime</th><th>Checked</th></tr></thead>
+      <th>Firmware</th><th>Transport</th><th>Uptime</th><th>Checked</th></tr></thead>
     <tbody>
     {% for r in routers %}
       <tr>
@@ -81,6 +83,7 @@
         <td class="mono">{{ r.installed or '—' }}</td>
         <td class="mono">{{ r.latest or '—' }}</td>
         <td class="mono small">{% if r.routerboard and r.fw_current %}{{ r.fw_current }}{% if r.fw_current != r.fw_upgrade %} → {{ r.fw_upgrade }}{% endif %}{% else %}<span class="muted">n/a</span>{% endif %}</td>
+        <td class="small">{{ r.active_transport or "Unknown" }}{% if r.rest_certificate_expiry and r.rest_certificate_expiry|certificate_days is not none and r.rest_certificate_expiry|certificate_days <= 30 %}<br><span class="badge b-waiting">TLS renewal due</span>{% endif %}</td>
         <td class="small">{{ r.uptime or '—' }}</td>
         <td class="small muted">{{ r.last_check | ago }}</td>
       </tr>
@@ -88,7 +91,7 @@
     </tbody>
   </table>
   {% else %}<div class="empty">No routers yet. <a href="/routers">Enroll a MikroTik →</a></div>{% endif %}
-</div>
+</details>
 
 <div class="grid two">
   <div class="panel tight">

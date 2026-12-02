@@ -1,3 +1,9 @@
+function previewBulkRouterEdit(form) {
+  const ids = form.querySelectorAll('input[name="ids"]:checked');
+  const fields = [...form.querySelectorAll('[name^="bulk_"]')].filter(e => e.value).map(e => e.name.replace('bulk_', '').replaceAll('_',' ') + ': ' + (e.tagName === 'SELECT' ? e.options[e.selectedIndex].text : e.value));
+  if (!ids.length || !fields.length) { alert('Select routers and at least one setting to change.'); return false; }
+  return confirm('Apply to ' + ids.length + ' selected router(s)?\n' + fields.join('\n') + '\nOther fields and live router services are unchanged.');
+}
 // Small helpers: dialogs, select-all, container toggles, live job log.
 function openDialog(id) { document.getElementById(id).showModal(); }
 function closeDialog(btn) { btn.closest("dialog").close(); }

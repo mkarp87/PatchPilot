@@ -90,5 +90,11 @@
     <div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn primary">Save</button></div>
   </form>
 </dialog>
-<div class="panel"><h2>REST status</h2><p>Last active transport: {{ d.active_transport or "Unknown" }}. REST: {{ d.rest_status or "Unknown" }}</p></div>
+<div class="panel"><h2>REST status</h2><p>Last active transport: {{ d.active_transport or "Unknown" }}. REST: {{ d.rest_status or "Unknown" }}</p><p>Last verified TLS leaf expiry: {% if d.rest_certificate_expiry %}{{ d.rest_certificate_expiry|localtime }} · {{ d.rest_certificate_expiry|certificate_days }} days remaining{% if d.rest_certificate_expiry|certificate_days <= 30 %} <span class="badge b-waiting">Review certificate</span>{% endif %}{% else %}Unknown — requires a successful verified HTTPS response{% endif %}.</p><p class="small muted">Certificates are never deleted automatically. The expiry is the last verified observation, not a live inventory.</p></div>
+{% if d.rest_ssh_hostkey %}
+<div class="panel"><h2>REST provisioning SSH identity</h2><p class="mono">{{ d.rest_ssh_hostkey }}</p><p class="muted">Pinned on first provisioning. If the router is replaced or its SSH key is intentionally rotated, verify the new key out of band before resetting this pin.</p><form method="post" action="/routers/{{ d.id }}/reset-rest-ssh-pin" onsubmit="return confirm('Reset this provisioning identity only after verifying the router?')"><button class="btn">Reset provisioning pin</button></form></div>
+{% endif %}
+{% if d.rest_pending_cert %}
+<div class="panel"><h2>REST certificate issuance guard</h2><p>Previous import has not completed verified REST provisioning. PatchPilot will recover existing certificates, but will not blindly issue another certificate.</p><p class="mono">{{ d.rest_pending_cert }}</p><form method="post" action="/routers/{{ d.id }}/reset-rest-issuance" onsubmit="return confirm('Clear only after reviewing the router certificate store and confirming that another issuance is necessary?')"><button class="btn">Clear issuance guard</button></form></div>
+{% endif %}
 {% endblock %}

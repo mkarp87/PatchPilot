@@ -3,8 +3,8 @@
 {% block content %}
 <div class="head">
   <div><h1>VPN tunnels</h1><p class="sub">WireGuard client tunnels with split tunnelling. Only the subnets you list go through the VPN; everything else stays on your LAN.
-    Tunnels exist inside the PatchPilot container only.</p></div>
-  <div class="actions"><button class="btn primary" onclick="newTunnel()">+ Add tunnel</button></div>
+    {% if host_mode %}Host mode: VPN configuration is managed by the Linux host; PatchPilot tunnel controls are read-only.{% else %}Tunnels exist inside the PatchPilot container only.{% endif %}</p></div>
+  <div class="actions"><button class="btn primary" onclick="newTunnel()" {{ 'disabled' if host_mode }}>+ Add tunnel</button></div>
 </div>
 {% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
 {% if err %}<div class="alert">{{ err }}</div>{% endif %}
@@ -16,10 +16,10 @@
       {% if t.autostart %}<span class="badge">autostart</span>{% endif %}</h2>
       <div class="small muted mono" style="margin-top:4px">{{ t.st.iface }} · {{ t.address }} → {{ t.endpoint }}</div></div>
     <div class="actions">
-      {% if t.st.up %}<form method="post" action="/vpn/{{ t.id }}/down" class="inline"><button class="btn">Disconnect</button></form>
+      {% if not host_mode %}{% if t.st.up %}<form method="post" action="/vpn/{{ t.id }}/down" class="inline"><button class="btn">Disconnect</button></form>
       {% else %}<form method="post" action="/vpn/{{ t.id }}/up" class="inline"><button class="btn primary">Connect</button></form>{% endif %}
       <button class="btn" onclick='editTunnel({{ {"id": t.id, "name": t.name, "address": t.address, "listen_port": t.listen_port or "", "mtu": t.mtu, "peer_public_key": t.peer_public_key, "endpoint": t.endpoint, "allowed_ips": t.allowed_ips, "keepalive": t.keepalive, "autostart": t.autostart, "public_key": t.public_key, "has_psk": t.preshared_key_enc is not none} | tojson }})'>Edit</button>
-      <form method="post" action="/vpn/{{ t.id }}/delete" class="inline" onsubmit="return confirm('Delete tunnel {{ t.name }}?')"><button class="btn danger">Delete</button></form>
+      <form method="post" action="/vpn/{{ t.id }}/delete" class="inline" onsubmit="return confirm('Delete tunnel {{ t.name }}?')"><button class="btn danger">Delete</button></form>{% endif %}
     </div>
   </div>
   {% if t.last_error %}<div class="alert">{{ t.last_error }}</div>{% endif %}

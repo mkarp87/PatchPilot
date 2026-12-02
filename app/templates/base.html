@@ -12,11 +12,17 @@
   <aside class="side">
     <div class="brand"><span class="logo">⇡</span> PatchPilot</div>
     {% set p = request.url.path %}
+    <div class="small muted">Version {{ release_version }} · {{ release_build }}</div>
     <nav class="nav">
       <a href="/" class="{{ 'active' if p == '/' }}">Dashboard</a>
+      <div class="sep"></div><div class="small muted">DEVICES</div>
       <a href="/servers" class="{{ 'active' if p.startswith('/servers') }}">Linux servers</a>
       <a href="/routers" class="{{ 'active' if p.startswith('/routers') }}">MikroTik routers</a>
+      <div class="sep"></div><div class="small muted">NETWORKING</div>
+      <a href="/routing#host-interfaces">Interfaces &amp; IPs</a>
       <a href="/vpn" class="{{ 'active' if p.startswith('/vpn') }}">VPN tunnels</a>
+      <a href="/routing" class="{{ 'active' if p.startswith('/routing') }}">Routing</a>
+      <div class="sep"></div><div class="small muted">OPERATIONS</div>
       <a href="/approvals" class="{{ 'active' if p.startswith('/approvals') }}">Approvals{% if pending_approvals %} <span class="badge b-waiting">{{ pending_approvals }}</span>{% endif %}</a>
       <div class="sep"></div>
       <a href="/groups" class="{{ 'active' if p.startswith('/groups') }}">Groups &amp; windows</a>
@@ -30,7 +36,7 @@
       {% for j in running_jobs %}<a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a>{% endfor %}
     </div>
     {% endif %}
-    {% if request.state is defined and request.state.ip_authenticated %}<p class="small muted">Trusted IP access (no login session)</p>{% else %}<form method="post" action="/logout"><button class="btn sm">Log out</button></form>{% endif %}
+    {% if request.state is defined and request.state.ip_authenticated %}<p class="small muted">Trusted IP access (no login session)</p><a class="btn sm" href="/login">Sign in</a>{% else %}<form method="post" action="/logout"><button class="btn sm">Log out</button></form>{% endif %}
   </aside>
   <main>{% block content %}{% endblock %}</main>
 </div>

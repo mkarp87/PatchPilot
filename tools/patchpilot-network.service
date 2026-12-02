@@ -1,0 +1,20 @@
+[Unit]
+Description=PatchPilot restricted host network controller
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/patchpilot/host_network_agent.py
+RuntimeDirectory=patchpilot-network
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=patchpilot-network
+StateDirectoryMode=0700
+Restart=on-failure
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/proc/sys/net/ipv6/conf
+[Install]
+WantedBy=multi-user.target

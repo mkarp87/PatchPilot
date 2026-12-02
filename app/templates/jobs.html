@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Jobs{% endblock %}
 {% block content %}
-<div class="head"><div><h1>Jobs</h1><p class="sub">Every enrollment, check and update run, with its full log. Updates run one at a time.</p></div></div>
+<div class="head"><div><h1>Jobs</h1><p class="sub">Every enrollment, check and update run, with its full log. Updates run one at a time.</p></div><div class="actions"><button class="btn danger" onclick="openDialog('clear-history')">Clear history</button></div></div>
+{% if msg %}<div class="{{ 'alert' if 'wrong' in msg else 'flash' }}">{{ msg }}</div>{% endif %}
+<dialog id="clear-history"><form method="post" action="/jobs/clear"><div class="dh"><h2>Clear completed job history?</h2></div><div class="db"><p>This permanently removes completed job records and output except jobs referenced by approvals or awaiting cleanup confirmation. Running, queued and waiting jobs are not affected.</p></div><div class="df"><button type="button" class="btn" onclick="closeDialog(this)">Cancel</button><button class="btn danger">Clear completed jobs</button></div></form></dialog>
 <div class="panel tight">
   {% if jobs %}
   <table>

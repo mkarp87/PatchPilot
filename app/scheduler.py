@@ -5,7 +5,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from . import approvals, db, jobs, linux, mikrotik, telegram, vpn, log_retention, timezones
+from . import approvals, db, jobs, linux, mikrotik, telegram, vpn, log_retention, timezones, management_networks
 from datetime import datetime, timezone
 
 sched = BackgroundScheduler(timezone=os.environ.get("TZ", "UTC"))
@@ -40,6 +40,24 @@ def _periodic_check():
         jobs.submit("check-mikrotik", f"Scheduled check: {len(mids)} routers", mikrotik.check_many, mids)
 
 
+def renew_due_certificates():
+    if not db.get_setting('mt_rest_renew', False) or db.get_setting('mt_rest_mode','manual') not in ('self','ca'):
+        return
+    if db.one("SELECT 1 FROM jobs WHERE status IN ('running','queued','waiting') LIMIT 1"):
+        return
+    now = datetime.now(timezone.utc)
+    ids = []
+    for d in db.q("SELECT id,rest_certificate_expiry,rest_attempt FROM mikrotik_devices WHERE transport IN ('auto','rest') AND rest_ssh_hostkey IS NOT NULL AND rest_certificate_expiry IS NOT NULL"):
+        try:
+            expiry = datetime.fromisoformat(d['rest_certificate_expiry'])
+            if (expiry-now).total_seconds() <= 30*86400 and now.timestamp()-(d.get('rest_attempt') or 0) >= 86400:
+                ids.append(d['id'])
+        except (ValueError, TypeError):
+            continue
+    if ids:
+        jobs.submit('maint-rest',f'Scheduled certificate renewal: {len(ids)} routers',mikrotik.provision_many,ids,False,True,lane='maint')
+
+
 def schedule_log_cleanup():
     sched.add_job(log_retention.prune, IntervalTrigger(hours=24), id="log-retention",
                   replace_existing=True, coalesce=True, max_instances=1,
@@ -59,8 +77,10 @@ def reload():
             print(f"bad window for group {g['name']}: {e}")
     sched.add_job(mikrotik.rollout_tick, IntervalTrigger(seconds=60), id="rollout-tick", coalesce=True)
     sched.add_job(approvals.tick, IntervalTrigger(seconds=60), id="approvals-tick", coalesce=True)
-    sched.add_job(vpn.ensure_autostart, IntervalTrigger(seconds=60), id="vpn-watchdog", coalesce=True)
+    if not management_networks.host_network():
+        sched.add_job(vpn.ensure_autostart, IntervalTrigger(seconds=60), id="vpn-watchdog", coalesce=True)
     schedule_log_cleanup()
+    sched.add_job(renew_due_certificates, IntervalTrigger(hours=1), id="certificate-renewal", coalesce=True, max_instances=1)
     from . import operations
     sched.add_job(operations.monitor, IntervalTrigger(minutes=30), id="storage-monitor", coalesce=True)
     sched.add_job(operations.daily_report, CronTrigger(hour=8, minute=0, timezone=zone), id="daily-report", coalesce=True)

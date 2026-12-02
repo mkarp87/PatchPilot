@@ -1,0 +1,33 @@
+<div class="panel" id="global-router-settings">
+<h2>Global RouterOS Settings</h2><p class="small muted">Fleet-wide defaults; individual monitoring settings and compliance overrides remain intact.</p>
+<section class="settings-subsection">
+  <h3>Compliance</h3>
+  <form method="post" action="/routers/compliance" class="toolbar" onsubmit="return confirm('Change the approved RouterOS version for all routers without an override?')">
+    <label for="global-version">Approved version</label><input id="global-version" name="version" value="{{ global_target or '' }}" placeholder="Latest (automatic)" list="known-versions">
+    <datalist id="known-versions">{% set known = (devs | map(attribute='installed') | select | list) + (devs | map(attribute='latest') | select | list) + (devs | map(attribute='effective_target') | select | list) %}{% for v in known | unique | sort %}<option value="{{ v }}">{% endfor %}</datalist>
+    <button class="btn primary">Save compliance version</button>
+  </form>
+  <p class="muted small">Blank follows the channel latest. A fixed version prevents automatic installation of newer releases. Groups and individual routers can override it (router takes precedence). Newer releases are reported once via Telegram when notifications are enabled.</p>
+  <div class="small"><strong>Approved versions:</strong> {% for version, members in devs | selectattr('effective_target') | groupby('effective_target') %}<span class="badge" style="margin-right:6px">{{ version }} ({{ members | length }} router{{ 's' if members | length != 1 }})</span>{% else %}<span class="muted">No known targets</span>{% endfor %}</div>
+</section><section class="settings-subsection"><h3>Rollout policy &amp; recovery timeouts</h3><form method="post" action="/routers/global-settings">
+<div class="row three"><div class="field"><label>MikroTik reboot timeout (seconds)</label><input type="number" name="mt_reboot_timeout" min="180" value="{{ mt_reboot_timeout }}" required></div><div class="field"><label>Canary soak (hours)</label><input type="number" name="mt_soak_hours" min="0" step="0.5" value="{{ soak }}" required></div><div class="field"><label>After healthy soak</label><select name="mt_promote"><option value="approval" {{ 'selected' if promote == 'approval' }}>Require approval</option><option value="auto" {{ 'selected' if promote == 'auto' }}>Promote automatically</option></select></div></div><p class="small muted">A router that fails to return before the reboot timeout is treated as lost; further router upgrades stop.</p><button class="btn">Save rollout policy</button></form></section>
+<div class="grid two"><form method="post" action="/settings/maintenance-transport" class="settings-subsection" id="maintenance-transport">
+<h3>Maintenance transport</h3>
+<div class="field"><label>Maintenance transport</label><select name="transport">
+{% for value, label in [('ssh','SSH (default)'), ('auto','Auto - REST first, SSH fallback'), ('rest','REST only for commands')] %}
+<option value="{{ value }}" {{ 'selected' if maintenance_transport == value }}>{{ label }}</option>{% endfor %}
+</select></div>
+<p class="muted">Applies to RouterOS and RouterBOARD upgrades, reboots, rollout checks and maintenance verification. Overrides the router's monitoring transport during maintenance only. Backup downloads still require SSH/SFTP. Auto falls back only when connecting; upgrade commands are never automatically retried on another transport.</p>
+<button class="btn">Save maintenance transport</button></form><form method="post" action="/settings/rest" class="settings-subsection" id="rest">
+<h3>REST provisioning &amp; certificates</h3><input type="hidden" name="csrf" value="{{ network_csrf }}">
+<div class="field"><label>Certificate management mode</label><select name="mode">
+{% for value, label in [('manual','Manual / existing certificate'), ('self','Automatic self-signed certificate'), ('ca','PatchPilot-managed CA')] %}
+<option value="{{ value }}" {{ 'selected' if rest_mode == value }}>{{ label }}</option>{% endfor %}
+</select></div>
+<label class="check"><input type="checkbox" name="auto" value="1" {{ 'checked' if rest_auto }}> Automatically repair REST during routine checks and enrollment (not inside upgrades)</label>
+<label class="check"><input type="checkbox" name="renew" value="1" {{ 'checked' if rest_renew }}> Automatically renew verified PatchPilot-managed certificates within 30 days of expiry</label><p class="small muted">Opt-in. Uses pinned SSH identity, reuses an eligible replacement if available, verifies TLS, and retains previous certificates for rollback. No automatic deletion. Manual certificate mode is excluded.</p>{% if ca_available %}<p><a href="/settings/rest/ca.crt">Download public CA certificate</a></p>{% endif %}
+<div class="field"><label>Management source CIDR(s), comma separated</label><input name="source" value="{{ rest_source }}" placeholder="10.0.0.10/32"></div>
+<div class="field"><label>Retry cooldown (minutes)</label><input type="number" name="cooldown" min="15" max="1440" value="{{ rest_cooldown }}"></div>
+<p class="muted">Auto or REST devices are provisioned with HTTPS and certificate verification. Automatic modes recover suitable existing PatchPilot certificates before issuing any new certificate. Existing service restrictions and administrator certificates are preserved. Configure per-segment sources on <a href="/routing">Routing</a>; the global source is a fallback, not a gateway. No router firewall changes are made. The first provisioning SSH session pins the router host key (trust on first use). SFTP must be available.</p>
+<button class="btn">Save REST settings</button></form></div></div>
+

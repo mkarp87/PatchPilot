@@ -1,35 +1,27 @@
 {% extends "base.html" %}
 {% block title %}Settings{% endblock %}
 {% block content %}
-<div class="head"><div><h1>Settings</h1></div></div>
+<div class="head"><div><h1>Settings</h1><p class="sub">Application administration, access control and operational defaults.</p></div></div>
 {% if msg %}<div class="{{ 'alert' if 'error' in msg.lower() or 'wrong' in msg.lower() or 'must' in msg.lower() else 'flash' }}">{{ msg }}</div>{% endif %}
 
-<form method="post" action="/settings/timezone" class="panel" id="timezone">
-  <h2>Time zone</h2>
-  <div class="field"><label for="timezone-name">Application time zone</label>
-    <select id="timezone-name" name="timezone_name" required>
-    {% for zone in timezone_choices %}<option value="{{ zone }}" {{ 'selected' if zone == app_timezone }}>{{ zone }}</option>{% endfor %}
-    </select></div>
-  <p class="note">Maintenance windows and the daily report use this local time, including daylight saving changes. Saving changes future scheduled windows immediately. Already approved jobs retain their original execution time. Existing log lines are unchanged.</p>
-  <button class="btn primary">Save time zone</button>
-</form>
-<div class="grid two">
-<form method="post" action="/settings" class="panel">
-  <h2>Checks &amp; timeouts</h2>
-  <div class="field"><label>Automatic status check every (hours, 0 = off)</label><input type="number" step="0.5" name="check_interval_hours" value="{{ interval }}"></div>
-  <div class="field"><label>Linux reboot timeout (seconds)</label><input type="number" name="reboot_timeout" value="{{ reboot_timeout }}">
-    <div class="hint">How long to wait for a server to come back before the update counts as failed.</div></div>
-  <div class="field"><label>MikroTik reboot timeout (seconds)</label><input type="number" name="mt_reboot_timeout" value="{{ mt_reboot_timeout }}">
-    <div class="hint">If a router is still offline after this, it counts as <strong>lost</strong> and all router updates stop.</div></div>
-  <h2 style="margin-top:18px">Staged MikroTik rollouts</h2>
-  <div class="field"><label>Soak period after the test routers (hours)</label><input type="number" step="0.5" name="mt_soak_hours" value="{{ mt_soak_hours }}"></div>
-  <div class="field"><label>After a healthy soak</label>
-    <select name="mt_promote"><option value="approval" {{ 'selected' if mt_promote == 'approval' }}>Ask for approval before upgrading the rest</option>
-      <option value="auto" {{ 'selected' if mt_promote == 'auto' }}>Upgrade the rest automatically</option></select></div>
-  <button class="btn primary">Save</button>
-</form>
+<nav class="settings-nav" aria-label="Settings sections"><a href="#access">Access &amp; security</a><a href="#general">General</a><a href="#automation">Automation</a><a href="#notifications">Notifications</a><a href="#global-router-settings">RouterOS</a><a href="#storage">Storage &amp; logs</a></nav>
+<section id="access" class="settings-section"><h2>Access &amp; security</h2><p class="muted">Set administrator access and review the deployment before enrolling devices.</p>
+<div class="grid two"><form method="post" action="/settings/password" class="panel">
+  <h2>Change admin password</h2>
+  {% if request.state.ip_authenticated %}<p class="note"><a href="/login">Sign in</a> to change the administrator password.</p>{% endif %}
+  
+  <div class="row"><div class="field"><label>New password</label><input type="password" name="new" required></div>
+    <div class="field"><label>Repeat</label><input type="password" name="new2" required></div></div>
+  <button class="btn" {{ 'disabled' if request.state.ip_authenticated }}>Change password</button>
+</form><form method="post" action="/settings/ip-access" class="panel" id="ip-access">
+<h2>Trusted IP login bypass</h2>
+<p>Matching client addresses have operational administrator access; changing the administrator password or trusted IP policy requires a signed-in session. Only enable for dedicated trusted management clients. Never allowlist a shared proxy, NAT gateway or Docker gateway.</p>
+<p>Client address seen by PatchPilot: <code>{{ request.client.host if request.client else 'unknown' }}</code></p>
+<label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if web_ip_bypass }}> Enable passwordless access from trusted IPs</label>
+<div class="field"><label>Allowed IPs or CIDRs (comma or whitespace separated)</label><textarea name="allowlist" placeholder="192.168.50.10, 10.20.30.0/28">{{ web_ip_allowlist }}</textarea></div>
 
-<div class="panel">
+{% if request.state.ip_authenticated %}<p class="note"><a href="/login">Sign in</a> to change login policy.</p>{% endif %}<button class="btn" {{ 'disabled' if request.state.ip_authenticated }}>Save IP access settings</button></form></div><div class="panel" id="web-listener"><h2>Web access &amp; network deployment</h2><p>Network mode: <strong>{{ 'Host networking' if host_mode else 'Docker bridge' }}</strong> · Web bind: <code>{{ web_bind }}:{{ web_port }}</code>.</p><p class="small muted">Use the LAN address for web access. Manage device network plans and inspect routes on the <a href="/routing">Routing</a> page. The LAN bind address and fallback web port remain in the local .env file. Keep console access available.</p>
+{% if host_mode %}<h3>Web listener port</h3>{% if web_port_notice %}<p class="note">{{ web_port_notice }}</p>{% endif %}<p>Saved port for next restart: <strong>{{ requested_web_port if requested_web_port is not none else 'Deployment default' }}</strong>{% if web_env_override %} (environment override active){% endif %}.</p><form method="post" action="/settings/web-listener" class="toolbar" onsubmit="return confirm('Stage a listener port change? The existing port stays active until the container is restarted.')"><input type="hidden" name="csrf" value="{{ network_csrf }}"><label>Web port</label><input type="number" name="port" min="1" max="65535" value="{{ requested_web_port if requested_web_port is not none else '' }}" placeholder="Deployment default"><button class="btn" {{ 'disabled' if web_env_override }}>Save for next restart</button></form><p class="small muted">Blank restores the deployment default. After jobs complete, use <code>docker compose restart patchpilot</code> from the console. The new port is checked at startup; if unavailable, the deployment fallback is used. To force the .env port, set <code>PATCHPILOT_WEB_USE_ENV=1</code> in .env and recreate the container.</p>{% endif %}</div><div class="panel">
   <h2>PatchPilot SSH public key</h2>
   <p class="small muted">Installed for <code>{{ SERVICE_USER }}</code> on every enrolled server. Keep a backup of the <code>/data</code> volume. It holds the private key and the encryption key for router passwords.</p>
   <textarea readonly style="min-height:70px">{{ pubkey }}</textarea>
@@ -40,27 +32,24 @@
     <div class="field"><label>Port</label><input type="number" name="port" value="22"></div>
     <button class="btn">Forget host key</button>
   </form>
-</div>
-</div>
-
-<form method="post" action="/settings/log-retention" class="panel" id="log-retention">
-  <h2>Application log retention</h2>
-  <div class="field"><label for="retention-days">Keep completed job logs (days)</label>
-    <input id="retention-days" type="number" name="days" min="1" max="90" step="1" required value="{{ log_retention_days }}"></div>
-  <p class="note">Default 14 days; allowed range 1-90. Older completed job output is permanently cleared after saving and daily thereafter. Job summaries and active jobs are preserved. Docker container logs are managed separately.</p>
-  <button class="btn primary">Save log retention</button>
-</form>
-
-<form method="post" action="/settings/docker-cleanup" class="panel" id="docker-cleanup">
-  <h2>Docker cleanup defaults</h2>
-  <p class="muted">Used for manual cleanup previews on managed servers. Updates no longer prune automatically.</p>
-  {% for key, label in cleanup_options.items() %}<label class="check"><input type="checkbox" name="{{ key }}" {{ 'checked' if cleanup_policy[key] }}> {{ label }}</label>{% endfor %}
-  <div class="field"><label>Minimum resource age (hours)</label><input type="number" name="hours" min="1" max="87600" required value="{{ cleanup_policy.hours }}"></div>
-  <p class="note">Age is creation time for containers, images, networks and volumes. Unknown ages are skipped. Build cache uses Docker's own age filter. Volume deletion can permanently destroy data.</p>
-  <button class="btn primary">Save cleanup defaults</button>
-</form>
-
-<form method="post" action="/settings/telegram" class="panel" id="telegram">
+</div></section>
+<section id="general" class="settings-section"><h2>General</h2><form method="post" action="/settings/timezone" class="panel" id="timezone">
+  <h2>Time zone</h2>
+  <div class="field"><label for="timezone-name">Application time zone</label>
+    <select id="timezone-name" name="timezone_name" required>
+    {% for zone in timezone_choices %}<option value="{{ zone }}" {{ 'selected' if zone == app_timezone }}>{{ zone }}</option>{% endfor %}
+    </select></div>
+  <p class="note">Maintenance windows and the daily report use this local time, including daylight saving changes. Saving changes future scheduled windows immediately. Already approved jobs retain their original execution time. Existing log lines are unchanged.</p>
+  <button class="btn primary">Save time zone</button>
+</form></section>
+<section id="automation" class="settings-section"><h2>Automation &amp; maintenance</h2><form method="post" action="/settings" class="panel" id="checks">
+  <h2>Checks &amp; timeouts</h2>
+  <div class="field"><label>Automatic status check every (hours, 0 = off)</label><input type="number" step="0.5" name="check_interval_hours" min="0" value="{{ interval }}"></div>
+  <div class="field"><label>Linux reboot timeout (seconds)</label><input type="number" name="reboot_timeout" min="120" value="{{ reboot_timeout }}">
+    <div class="hint">How long to wait for a server to come back before the update counts as failed.</div></div>
+  <button class="btn primary">Save check settings</button>
+</form><div class="panel"><h2>Device-specific policies</h2><p><a href="#global-router-settings">MikroTik global RouterOS settings</a> — compliance, rollout, transport and REST certificate settings.</p><p><a href="/groups">Groups &amp; windows</a> — scheduling and group overrides.</p></div></section>
+<section id="notifications" class="settings-section"><h2>Notifications &amp; approvals</h2><form method="post" action="/settings/telegram" class="panel" id="telegram">
   <h2>Telegram: notifications &amp; approvals</h2>
   <div class="note">
     1. In Telegram, message <strong>@BotFather</strong> → <code>/newbot</code> → copy the token below and save.<br>
@@ -97,32 +86,20 @@
     <button class="btn" formaction="/settings/telegram/test" {{ 'disabled' if not tg_on }}>Send test</button>
     <span class="small muted">In the group, <code>/status</code> replies with a fleet summary.</span>
   </div>
-</form>
-
-<form method="post" action="/settings/password" class="panel" style="max-width:520px">
-  <h2>Change admin password</h2>
-  <div class="field"><label>Current password</label><input type="password" name="current" required></div>
-  <div class="row"><div class="field"><label>New password</label><input type="password" name="new" required></div>
-    <div class="field"><label>Repeat</label><input type="password" name="new2" required></div></div>
-  <button class="btn">Change password</button>
-</form>
-<form method="post" action="/settings/rest" class="panel" id="rest">
-<h2>Router REST provisioning</h2>
-<div class="field"><label>Certificate management mode</label><select name="mode">
-{% for value, label in [('manual','Manual / existing certificate'), ('self','Automatic self-signed certificate'), ('ca','PatchPilot-managed CA')] %}
-<option value="{{ value }}" {{ 'selected' if rest_mode == value }}>{{ label }}</option>{% endfor %}
-</select></div>
-<label class="check"><input type="checkbox" name="auto" value="1" {{ 'checked' if rest_auto }}> Automatically repair REST during checks, enrollment and after updates</label>
-<div class="field"><label>Management source CIDR(s), comma separated</label><input name="source" value="{{ rest_source }}" placeholder="10.0.0.10/32"></div>
-<div class="field"><label>Retry cooldown (minutes)</label><input type="number" name="cooldown" min="15" max="1440" value="{{ rest_cooldown }}"></div>
-<p class="muted">Requires Auto transport and TLS verification. Automatic modes import a certificate only when none is assigned. Existing restrictions and certificates are preserved; no firewall changes. SSH must be trusted and SFTP available.</p>
-<button class="btn">Save REST settings</button></form>
-<form method="post" action="/settings/ip-access" class="panel" id="ip-access">
-<h2>Trusted IP login bypass</h2>
-<p>Matching client addresses have full administrator access. Only enable for dedicated trusted management clients. Never allowlist a shared proxy, NAT gateway or Docker gateway.</p>
-<p>Client address seen by PatchPilot: <code>{{ request.client.host if request.client else 'unknown' }}</code></p>
-<label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if web_ip_bypass }}> Enable passwordless access from trusted IPs</label>
-<div class="field"><label>Allowed IPs or CIDRs (comma or whitespace separated)</label><textarea name="allowlist" placeholder="192.168.50.10, 10.20.30.0/28">{{ web_ip_allowlist }}</textarea></div>
-<div class="field"><label>Current admin password (required to change this policy)</label><input type="password" name="current" required></div>
-<button class="btn">Save IP access settings</button></form>
+</form></section>
+<section id="storage" class="settings-section"><h2>Storage &amp; logs</h2><div class="grid two"><form method="post" action="/settings/log-retention" class="panel" id="log-retention">
+  <h2>Application log retention</h2>
+  <div class="field"><label for="retention-days">Keep completed job logs (days)</label>
+    <input id="retention-days" type="number" name="days" min="1" max="90" step="1" required value="{{ log_retention_days }}"></div>
+  <p class="note">Default 14 days; allowed range 1-90. Older completed job output is permanently cleared after saving and daily thereafter. Job summaries and active jobs are preserved. Docker container logs are managed separately.</p>
+  <button class="btn primary">Save log retention</button>
+</form><form method="post" action="/settings/docker-cleanup" class="panel" id="docker-cleanup">
+  <h2>Docker cleanup defaults</h2>
+  <p class="muted">Used for manual cleanup previews on managed servers. Updates no longer prune automatically.</p>
+  {% for key, label in cleanup_options.items() %}<label class="check"><input type="checkbox" name="{{ key }}" {{ 'checked' if cleanup_policy[key] }}> {{ label }}</label>{% endfor %}
+  <div class="field"><label>Minimum resource age (hours)</label><input type="number" name="hours" min="1" max="87600" required value="{{ cleanup_policy.hours }}"></div>
+  <p class="note">Age is creation time for containers, images, networks and volumes. Unknown ages are skipped. Build cache uses Docker's own age filter. Volume deletion can permanently destroy data.</p>
+  <button class="btn primary">Save cleanup defaults</button>
+</form></div><div class="panel"><h2>History &amp; recovery</h2><p>Clear completed job history on the <a href="/jobs">Jobs</a> page. Review backups and recovery tools under <a href="/operations">Operations &amp; recovery</a>.</p></div></section>
+{% include "_router_settings.html" %}
 {% endblock %}

@@ -1,5 +1,6 @@
 """PatchPilot web app."""
 import json
+import os
 import hashlib
 import time
 from datetime import datetime, timezone
@@ -11,7 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ip_access
+from . import ip_access, management_networks, host_network, network_auth, bulk_router_settings, listener_settings
+from .version import VERSION, BUILD_DATE
 from . import approvals, db, jobs, linux, mikrotik, scheduler, security, telegram, vpn
 from . import log_retention, router_backups, router_policy, protocol_health, timezones
 from .config import SERVICE_USER, MT_SERVICE_USER, ensure_dirs
@@ -24,6 +26,8 @@ app = FastAPI(title="PatchPilot", docs_url=None, redoc_url=None)
 HERE = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 tpl = Jinja2Templates(directory=HERE / "templates")
+tpl.env.globals["release_version"] = VERSION
+tpl.env.globals["release_build"] = BUILD_DATE
 tpl.env.globals["app_js_version"] = hashlib.sha256((HERE / "static/app.js").read_bytes()).hexdigest()[:16]
 
 
@@ -42,6 +46,15 @@ def _ago(iso):
     return "just now"
 
 
+def certificate_days(iso):
+    if not iso:
+        return None
+    try:
+        return (datetime.fromisoformat(iso) - datetime.now(timezone.utc)).days
+    except (ValueError, TypeError):
+        return None
+
+
 def _uptime(sec):
     if sec is None:
         return "—"
@@ -53,12 +66,14 @@ def _uptime(sec):
 tpl.env.filters["ago"] = _ago
 tpl.env.filters["localtime"] = timezones.display
 tpl.env.filters["uptime"] = _uptime
+tpl.env.filters["certificate_days"] = certificate_days
 tpl.env.filters["fromjson"] = lambda s: json.loads(s) if s else {}
 tpl.env.globals["SERVICE_USER"] = SERVICE_USER
 tpl.env.globals["MT_SERVICE_USER"] = MT_SERVICE_USER
 
 
 def render(request, name, **ctx):
+    ctx["network_csrf"] = network_auth.form_token(request)
     ctx["app_timezone"] = timezones.current().key
     ctx["running_jobs"] = db.q("SELECT id, title, status FROM jobs WHERE status IN ('running','queued','waiting') ORDER BY id")
     ctx["tg_approve_manual"] = bool(db.get_setting("tg_approve_manual", False))
@@ -103,7 +118,7 @@ app.add_middleware(SessionMiddleware, secret_key=security.session_secret(), same
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True}
+    return {"ok": True, "version": VERSION, "build": BUILD_DATE}
 
 
 @app.get("/setup", response_class=HTMLResponse)
@@ -168,6 +183,7 @@ def dashboard(request: Request):
         "routers_ok": sum(1 for r in routers if r["status"] == "compliant"),
         "routers_bad": sum(1 for r in routers if r["status"] == "noncompliant"),
         "routers_down": sum(1 for r in routers if r["status"] in ("unreachable", "error")),
+        "certificates_expiring": sum(1 for r in routers if certificate_days(r.get("rest_certificate_expiry")) is not None and certificate_days(r.get("rest_certificate_expiry")) <= 30),
     }
     recent = db.q("SELECT id, kind, title, status, created, finished FROM jobs ORDER BY id DESC LIMIT 8")
     nxt = {k: v for k, v in scheduler.next_runs().items() if k.startswith("window-")}
@@ -175,7 +191,7 @@ def dashboard(request: Request):
     windows = sorted(((v, groups.get(int(k.split("-")[1]))) for k, v in nxt.items() if v), key=lambda x: x[0])
     tunnels = [dict(t, st=vpn.status(t)) for t in db.q("SELECT * FROM vpn_tunnels ORDER BY name")]
     return render(request, "dashboard.html", tunnels=tunnels, hosts=hosts, routers=routers, cmap=cmap, stats=stats,
-                  recent=recent, windows=windows)
+                  recent=recent, windows=windows, network_info=management_networks.inspect(), host_controller=host_network.status(), host_mode=management_networks.host_network())
 
 
 # ------------------------------------------------------------------ Linux servers
@@ -299,7 +315,7 @@ async def containers_select(host_id: int, request: Request):
 
 # ------------------------------------------------------------------ MikroTik
 @app.get("/routers", response_class=HTMLResponse)
-def routers(request: Request):
+def routers(request: Request, msg: str = ""):
     devs = db.q("SELECT d.*, g.name AS group_name, g.mt_channel, COALESCE(g.mt_firmware, 1) AS mt_firmware FROM mikrotik_devices d LEFT JOIN groups g ON g.id=d.group_id ORDER BY d.upgrade_order, d.name")
     for d in devs:
         router_policy.decorate(d)
@@ -310,7 +326,11 @@ def routers(request: Request):
         r["rest"] = [names.get(i, f"#{i}") for i in json.loads(r["rest_ids"] or "[]")]
         r["pins"] = json.loads(r["pins"] or "{}")
     return render(request, "routers.html", devs=devs, groups=_groups("mikrotik"), sections=inventory_sections(devs, _groups("mikrotik")), rollouts=rollouts,
-                  global_target=db.get_setting("mt_compliance_version", ""), soak=db.get_setting("mt_soak_hours", 24), promote=db.get_setting("mt_promote", "approval"))
+                  global_target=db.get_setting("mt_compliance_version", ""), soak=db.get_setting("mt_soak_hours", 24), promote=db.get_setting("mt_promote", "approval"),
+                  msg=msg, mt_reboot_timeout=db.get_setting("mt_reboot_timeout", 900),
+                  maintenance_transport=db.get_setting("mt_maintenance_transport", "ssh"),
+                  rest_mode=db.get_setting("mt_rest_mode", "manual"), rest_auto=db.get_setting("mt_rest_auto", False),
+                  rest_source=db.get_setting("mt_rest_source", ""), rest_cooldown=db.get_setting("mt_rest_cooldown", 60))
 
 
 @app.post("/routers/compliance")
@@ -320,7 +340,7 @@ def router_compliance(version: str = Form("")):
         raise HTTPException(400, "Enter a RouterOS version such as 7.25.2, or leave blank for latest.")
     db.set_setting("mt_compliance_version", version)
     router_policy.recalculate()
-    return RedirectResponse("/routers", 303)
+    return RedirectResponse("/settings#global-router-settings", 303)
 
 
 @app.post("/routers/{dev_id}/compliance")
@@ -386,10 +406,39 @@ def routers_enroll(name: str = Form(""), address: str = Form(...), transport: st
 
 
 @app.post("/routers/batch")
-def routers_batch(action: str = Form(...), ids: list[int] = Form([]), halt: str = Form(None), approval: str = Form(None)):
+def routers_batch(request: Request, action: str = Form(...), ids: list[int] = Form([]), halt: str = Form(None), approval: str = Form(None),
+                  csrf: str = Form(''), bulk_transport: str = Form(''), bulk_rest_port: str = Form(''), bulk_ssh_port: str = Form(''), bulk_secure: str = Form(''), bulk_group: str = Form(''), bulk_canary: str = Form('')):
     if not ids:
         return RedirectResponse("/routers", 303)
+    if action in ('bulk-settings','rest-renew','cert-review'):
+        try:
+            network_auth.require(request, csrf)
+            if action == 'bulk-settings':
+                changes = bulk_router_settings.fields(bulk_transport,bulk_rest_port,bulk_ssh_port,bulk_secure,bulk_group,bulk_canary)
+                count = bulk_router_settings.apply(ids,changes)
+                router_policy.recalculate()
+                network_audit(request,action,'success',f'{count} routers; fields: {", ".join(changes)}')
+                return RedirectResponse('/routers?msg=Bulk+settings+saved',303)
+            ordered = mikrotik.ordered(ids)
+            if action == 'rest-renew':
+                jid = jobs.submit('maint-rest',f'REST certificate renewal: {len(ordered)} routers',mikrotik.provision_many,ordered,False,True,lane='maint')
+            else:
+                jid = jobs.submit('maint-rest',f'REST certificate inventory: {len(ordered)} routers',mikrotik.certificate_review,ordered,lane='maint')
+            return RedirectResponse(f'/jobs/{jid}',303)
+        except ValueError as exc:
+            from urllib.parse import quote
+            return RedirectResponse('/routers?msg='+quote('Failed: '+str(exc)),303)
     ordered = mikrotik.ordered(ids)
+    if action == 'secure-rest-settings':
+        for dev_id in ordered:
+            dev = db.one('SELECT * FROM mikrotik_devices WHERE id=?', (dev_id,))
+            if not dev:
+                continue
+            port = dev.get('rest_port')
+            if dev.get('rest_scheme') != 'https' and port in (None, 80):
+                port = 443
+            db.update('mikrotik_devices', dev_id, rest_scheme='https', verify_tls=1, rest_port=port)
+        return RedirectResponse('/routers', 303)
     if action == "rollout":
         jid = jobs.submit("maint-mikrotik", f"Staged rollout: {len(ordered)} router(s)", mikrotik.start_rollout, ordered,
                           "Staged rollout", None, bool(approval), lane="maint")
@@ -462,6 +511,18 @@ def router_edit(dev_id: int, name: str = Form(...), group_id: int = Form(None), 
     return RedirectResponse(f"/routers/{dev_id}", 303)
 
 
+@app.post('/routers/{dev_id}/reset-rest-ssh-pin')
+def reset_rest_ssh_pin(dev_id: int):
+    db.update('mikrotik_devices', dev_id, rest_ssh_hostkey=None)
+    return RedirectResponse(f'/routers/{dev_id}', 303)
+
+
+@app.post('/routers/{dev_id}/reset-rest-issuance')
+def reset_rest_issuance(dev_id: int):
+    db.update('mikrotik_devices', dev_id, rest_pending_cert=None)
+    return RedirectResponse(f'/routers/{dev_id}', 303)
+
+
 @app.post("/routers/{dev_id}/delete")
 def router_delete(dev_id: int):
     db.ex("DELETE FROM mikrotik_devices WHERE id=?", (dev_id,))
@@ -531,8 +592,14 @@ def group_delete(gid: int):
 
 # ------------------------------------------------------------------ jobs
 @app.get("/jobs", response_class=HTMLResponse)
-def jobs_page(request: Request):
-    return render(request, "jobs.html", jobs=db.q("SELECT id, kind, title, status, created, started, finished FROM jobs ORDER BY id DESC LIMIT 200"))
+def jobs_page(request: Request, msg: str = ""):
+    return render(request, "jobs.html", msg=msg, jobs=db.q("SELECT id, kind, title, status, created, started, finished FROM jobs ORDER BY id DESC LIMIT 200"))
+
+
+@app.post("/jobs/clear")
+def jobs_clear():
+    count = jobs.clear_history()
+    return RedirectResponse(f"/jobs?msg=Cleared+{count}+completed+jobs.+Active+jobs+and+approval-linked+history+preserved.", 303)
 
 
 @app.get("/jobs/{job_id}", response_class=HTMLResponse)
@@ -590,7 +657,7 @@ def vpn_page(request: Request, msg: str = "", err: str = ""):
     for t in tunnels:
         t["st"] = vpn.status(t)
         t["public_key"] = vpn.public_from_private(security.decrypt(t["private_key_enc"]))
-    return render(request, "vpn.html", tunnels=tunnels, msg=msg, err=err)
+    return render(request, "vpn.html", tunnels=tunnels, msg=msg, err=err, host_mode=management_networks.host_network())
 
 
 @app.post("/api/vpn/genkey")
@@ -618,6 +685,8 @@ def _vpn_redirect(msg="", err=""):
 
 @app.post("/vpn")
 async def vpn_create(request: Request):
+    if management_networks.host_network():
+        return _vpn_redirect(err="Host networking: manage VPN tunnels on the host; app VPN writes are disabled.")
     form = await request.form()
     tid, errs = vpn.save(form, int(form["id"]) if form.get("id") else None)
     if errs:
@@ -635,6 +704,8 @@ async def vpn_create(request: Request):
 
 @app.post("/vpn/{tid}/up")
 def vpn_up(tid: int):
+    if management_networks.host_network():
+        return _vpn_redirect(err="Host networking: manage VPN tunnels on the host; app VPN writes are disabled.")
     t = db.one("SELECT * FROM vpn_tunnels WHERE id=?", (tid,))
     try:
         mode = vpn.up(t)
@@ -646,6 +717,8 @@ def vpn_up(tid: int):
 
 @app.post("/vpn/{tid}/down")
 def vpn_down(tid: int):
+    if management_networks.host_network():
+        return _vpn_redirect(err="Host networking: manage VPN tunnels on the host; app VPN writes are disabled.")
     t = db.one("SELECT * FROM vpn_tunnels WHERE id=?", (tid,))
     vpn.down(t)
     db.update("vpn_tunnels", tid, autostart=0)
@@ -654,6 +727,8 @@ def vpn_down(tid: int):
 
 @app.post("/vpn/{tid}/delete")
 def vpn_delete(tid: int):
+    if management_networks.host_network():
+        return _vpn_redirect(err="Host networking: manage VPN tunnels on the host; app VPN writes are disabled.")
     t = db.one("SELECT * FROM vpn_tunnels WHERE id=?", (tid,))
     vpn.down(t)
     db.ex("DELETE FROM vpn_tunnels WHERE id=?", (tid,))
@@ -669,44 +744,92 @@ async def vpn_test(request: Request):
     res = vpn.route_get(target)
     names = {vpn.iface(t): t["name"] for t in db.q("SELECT id, name FROM vpn_tunnels")}
     res["tunnel"] = names.get(res.get("dev"))
-    if body.get("port"):
-        res["tcp"] = vpn.tcp_test(res.get("ip", target), body["port"])
+    if body.get("port") is not None and body.get("port") != "":
+        try:
+            port = int(body["port"])
+            if not 1 <= port <= 65535:
+                raise ValueError()
+        except (ValueError, TypeError, OverflowError):
+            return {"error": "TCP port must be 1–65535"}
+        if not res.get("error"):
+            res["tcp"] = vpn.tcp_test(res.get("ip", target), port)
     return res
 
 
 # ------------------------------------------------------------------ settings
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, msg: str = ""):
-    return render(request, "settings.html", pubkey=security.public_key(), msg=msg, tg=telegram.cfg(),
+    devs = db.q("SELECT d.*, g.name AS group_name, g.mt_channel, COALESCE(g.mt_firmware, 1) AS mt_firmware FROM mikrotik_devices d LEFT JOIN groups g ON g.id=d.group_id ORDER BY d.upgrade_order, d.name")
+    for d in devs:
+        router_policy.decorate(d)
+    return render(request, "settings.html", devs=devs,
+                  global_target=db.get_setting("mt_compliance_version", ""), soak=db.get_setting("mt_soak_hours", 24), promote=db.get_setting("mt_promote", "approval"),
+                  mt_reboot_timeout=db.get_setting("mt_reboot_timeout", 900), maintenance_transport=db.get_setting("mt_maintenance_transport", "ssh"),
+                  rest_mode=db.get_setting("mt_rest_mode", "manual"), rest_auto=db.get_setting("mt_rest_auto", False), rest_source=db.get_setting("mt_rest_source", ""), rest_cooldown=db.get_setting("mt_rest_cooldown", 60), rest_renew=db.get_setting("mt_rest_renew", False), ca_available=bool(db.get_setting("mt_rest_ca")), pubkey=security.public_key(), msg=msg, tg=telegram.cfg(),
                   web_ip_bypass=db.get_setting("web_ip_bypass", False), web_ip_allowlist=db.get_setting("web_ip_allowlist", ""),
-                  rest_mode=db.get_setting("mt_rest_mode", "manual"), rest_auto=db.get_setting("mt_rest_auto", False), rest_source=db.get_setting("mt_rest_source", ""),
-                  rest_cooldown=db.get_setting("mt_rest_cooldown", 60),
+                  web_bind=os.environ.get('PATCHPILOT_WEB_BIND', '0.0.0.0'), web_port=os.environ.get('PATCHPILOT_WEB_PORT','8080'),
+                  requested_web_port=db.get_setting('web_listener_port'), web_port_notice=os.environ.get('PATCHPILOT_WEB_PORT_NOTICE',''), web_env_override=os.environ.get('PATCHPILOT_WEB_USE_ENV')=='1',
+                  host_mode=management_networks.host_network(),
                   timezone_choices=timezones.choices(),
                   cleanup_policy=linux.cleanup_policy(), cleanup_options=linux.CLEANUP_OPTIONS,
                   log_retention_days=log_retention.retention_days(),
                   tg_token_set=bool(db.get_setting("tg_token")), chats=telegram.seen_chats(),
                   interval=db.get_setting("check_interval_hours", 6),
-                  reboot_timeout=db.get_setting("reboot_timeout", 900),
-                  mt_reboot_timeout=db.get_setting("mt_reboot_timeout", 900),
-                  mt_soak_hours=db.get_setting("mt_soak_hours", 24), mt_promote=db.get_setting("mt_promote", "approval"))
+                  reboot_timeout=db.get_setting("reboot_timeout", 900))
+
+
+@app.post('/settings/web-listener')
+def save_web_listener(request: Request, csrf: str = Form(''), port: str = Form('')):
+    from urllib.parse import quote
+    try:
+        network_auth.require(request,csrf)
+        if not management_networks.host_network():
+            raise ValueError('Host networking is required')
+        if os.environ.get('PATCHPILOT_WEB_USE_ENV')=='1':
+            raise ValueError('Deployment environment override is active')
+        if db.one("SELECT 1 FROM jobs WHERE status IN ('running','queued','waiting') LIMIT 1"):
+            raise ValueError('Wait for active jobs before changing listener settings')
+        value = listener_settings.port_number(int(port)) if port.strip() else None
+        if value is not None and value != int(os.environ.get('PATCHPILOT_WEB_PORT','8080')):
+            controller = host_network.status()
+            if controller.get('error'):
+                raise ValueError(controller['error'])
+            try:
+                listener_settings.preflight(os.environ['PATCHPILOT_WEB_BIND'],value)
+            except OSError:
+                raise ValueError('Requested port cannot be bound on the LAN IP') from None
+        db.set_setting('web_listener_port',value)
+        network_audit(request,'web_listener','success',f'Next restart: {value if value is not None else "deployment default"}')
+        msg = 'Listener preference saved. Restart the container from the console when no jobs are active.'
+    except (ValueError,KeyError) as exc:
+        msg = 'Failed: '+str(exc)
+    return RedirectResponse('/settings?msg='+quote(msg)+'#web-listener',303)
 
 
 @app.post("/settings")
-def settings_save(check_interval_hours: float = Form(6), reboot_timeout: int = Form(900),
-                  mt_reboot_timeout: int = Form(900), mt_soak_hours: float = Form(24), mt_promote: str = Form("approval")):
-    db.set_setting("check_interval_hours", max(0.0, check_interval_hours))
-    db.set_setting("reboot_timeout", max(120, reboot_timeout))
-    db.set_setting("mt_reboot_timeout", max(180, mt_reboot_timeout))
-    db.set_setting("mt_soak_hours", max(0.0, mt_soak_hours))
-    db.set_setting("mt_promote", mt_promote if mt_promote in ("approval", "auto") else "approval")
+def settings_save(check_interval_hours: float = Form(6, ge=0), reboot_timeout: int = Form(900, ge=120)):
+    db.set_setting("check_interval_hours", check_interval_hours)
+    db.set_setting("reboot_timeout", reboot_timeout)
     scheduler.reload()
-    return RedirectResponse("/settings?msg=Saved", 303)
+    return RedirectResponse("/settings?msg=Saved#checks", 303)
+
+
+@app.post("/routers/global-settings")
+def routers_global_settings(mt_reboot_timeout: int = Form(900, ge=180), mt_soak_hours: float = Form(24, ge=0), mt_promote: str = Form("approval")):
+    if mt_promote not in ("approval", "auto"):
+        raise HTTPException(400, "Invalid rollout promotion policy")
+    db.set_setting("mt_reboot_timeout", mt_reboot_timeout)
+    db.set_setting("mt_soak_hours", mt_soak_hours)
+    db.set_setting("mt_promote", mt_promote)
+    scheduler.reload()
+    return RedirectResponse("/settings?msg=Router+OS+settings+saved#global-router-settings", 303)
 
 
 @app.post("/settings/ip-access")
-def settings_ip_access(current: str = Form(...), allowlist: str = Form(""), enabled: str = Form(None)):
-    if not security.verify_password(current, db.get_setting("admin_hash")):
-        return RedirectResponse("/settings?msg=Current+password+is+wrong#ip-access", 303)
+def settings_ip_access(request: Request, allowlist: str = Form(""), enabled: str = Form(None)):
+    # A real login session, rather than network-only trust, is required to change authentication policy.
+    if not request.session.get("user"):
+        return RedirectResponse("/login", 303)
     try:
         nets = ip_access.parse_allowlist(allowlist)
         if enabled and not nets:
@@ -719,22 +842,181 @@ def settings_ip_access(current: str = Form(...), allowlist: str = Form(""), enab
     return RedirectResponse("/settings?msg=IP+access+settings+saved#ip-access", 303)
 
 
+@app.get('/routing', response_class=HTMLResponse)
+def routing_page(request: Request, msg: str = ""):
+    profiles = management_networks.profiles()
+    controller = host_network.status()
+    names = db.get_setting('management_isolation_interfaces', [])
+    return render(request, 'routing.html', msg=msg, management_profiles=profiles,
+                  management_installed=management_networks.installed_routes(),
+                  host_controller=controller,
+                  network_audit=db.q("SELECT * FROM network_audit ORDER BY id DESC LIMIT 30"),
+                  management_info=management_networks.inspect(),
+                  management_commands=management_networks.host_route_commands(profiles),
+                  management_plan=management_networks.plan_status(profiles),
+                  management_errors=db.get_setting('management_route_errors', []),
+                  management_route_writes=management_networks.route_writes_enabled(),
+                  host_mode=management_networks.host_network(),
+                  isolation_names=', '.join(names), isolation_rules=management_networks.isolation_rules(names),
+                  web_bind=os.environ.get('PATCHPILOT_WEB_BIND', '0.0.0.0'), web_port=os.environ.get('PATCHPILOT_WEB_PORT','8080'))
+
+
+def network_audit(request, action, outcome, detail):
+    db.ex('INSERT INTO network_audit(created,actor,action,outcome,detail) VALUES(?,?,?,?,?)',
+          (db.now(), str(getattr(request.state, 'actor', None) or 'not signed in')[:100], str(action)[:80], outcome, str(detail)[:2000]))
+
+
+def require_network_admin(request, csrf):
+    network_auth.require(request, csrf)
+
+
+@app.post('/routing/host-change')
+def routing_host_change(request: Request, action: str = Form(...), csrf: str = Form(''), destination: str = Form(''), interface: str = Form(''), address: str = Form(''), enabled: str = Form(''), web: str = Form(''), ssh: str = Form('')):
+    from urllib.parse import quote
+    try:
+        require_network_admin(request, csrf)
+        if db.one("SELECT id FROM jobs WHERE status IN ('running','queued','waiting') LIMIT 1"):
+            raise ValueError('Wait until all jobs finish before changing networking')
+        if action == 'route_add':
+            row = next((r for r in management_networks.profiles() if r['destination']==destination and r.get('scope')=='host' and r['gateway']),None)
+            if not row:
+                raise ValueError('Save a host route with a gateway first')
+            host_network.call(action,row=row)
+        elif action == 'route_remove':
+            row = next((r for r in host_network.call('status')['state']['routes'] if r['destination']==destination),None)
+            if not row:
+                raise ValueError('Route not owned by PatchPilot')
+            host_network.call(action,row=row)
+        elif action in ('address_add','address_remove'):
+            host_network.call(action,row={'interface':interface,'address':address})
+        elif action in ('ipv6_disable','ipv6_enable','ipv6_set'):
+            host_network.call('ipv6',interface=interface,disabled=not bool(enabled) if action=='ipv6_set' else action=='ipv6_disable')
+        elif action == 'ipv6_global':
+            if not management_networks.host_network() or ':' in os.environ.get('PATCHPILOT_WEB_BIND',''):
+                raise ValueError('Global IPv6 changes require host mode and an IPv4 web listener')
+            host_network.call('ipv6_global',disabled=bool(enabled))
+        elif action == 'dhcp_policy':
+            host_network.call('dhcp_policy',interface=interface,suppress=bool(enabled))
+        elif action == 'access':
+            host_network.call('access',interface=interface,web=bool(web),ssh=bool(ssh),web_port=int(os.environ.get('PATCHPILOT_WEB_PORT','8080')))
+        else:
+            raise ValueError('Invalid host network operation')
+        msg = 'Host network change applied and recorded'
+        network_audit(request,action,'success',destination or interface or address)
+    except ValueError as exc:
+        msg = 'Failed: '+str(exc)
+        if network_auth.authorized(request):
+            network_audit(request,action,'failed',f'{destination or interface}: {exc}')
+    return RedirectResponse('/routing?msg='+quote(msg),303)
+
+
+@app.post('/routing/isolation')
+def routing_isolation(request: Request, interfaces: str = Form(''), csrf: str = Form('')):
+    from urllib.parse import quote
+    try:
+        require_network_admin(request,csrf)
+        names = management_networks.parse_isolation(interfaces)
+        db.set_setting('management_isolation_interfaces', names)
+        msg = 'Isolation plan saved; no host firewall rules changed'
+    except ValueError as exc:
+        msg = str(exc)
+    return RedirectResponse('/routing?msg=' + quote(msg) + '#isolation', 303)
+
+
+@app.get('/routing/isolation.nft')
+def routing_isolation_download():
+    from fastapi.responses import PlainTextResponse
+    names = db.get_setting('management_isolation_interfaces', [])
+    if not names:
+        raise HTTPException(404, 'Save an isolation plan first')
+    return PlainTextResponse(management_networks.isolation_rules(names), headers={'Content-Disposition': 'attachment; filename=patchpilot-isolation.nft', 'Cache-Control': 'no-store'})
+
+
+@app.post('/routing/profiles')
+@app.post('/settings/management-networks')
+def settings_management_networks(request: Request, profiles: str = Form(''), csrf: str = Form(''), apply: str = Form('')):
+    from urllib.parse import quote
+    try:
+        require_network_admin(request,csrf)
+        rows = management_networks.parse_profiles(profiles)
+        if len(rows) > 100:
+            raise ValueError('Maximum 100 management profiles')
+        db.set_setting('management_profiles', rows)
+        msg = 'Management profiles saved; no routes changed'
+        if apply:
+            if db.one("SELECT id FROM jobs WHERE status IN ('running','queued','waiting') LIMIT 1"):
+                raise ValueError('Saved only; wait until jobs finish before applying')
+            selected = [r for r in rows if r.get('scope')=='host' and r['gateway']]
+            results = host_network.call('route_apply_all',rows=selected)['results']
+            failures = [r['destination']+': '+r['error'] for r in results if not r['ok']]
+            msg = f'{len(results)-len(failures)}/{len(results)} host routes applied and recorded'
+            if failures:
+                msg += '; Failed: '+ '; '.join(failures)
+        network_audit(request,'save and apply host routes' if apply else 'save route plan','partial' if apply and failures else 'success',msg)
+    except ValueError as exc:
+        msg = 'Failed: '+str(exc)
+        if network_auth.authorized(request):
+            network_audit(request,'save and apply host routes' if apply else 'save route plan','failed',msg)
+    return RedirectResponse('/routing?msg=' + quote(msg) + '#saved-routes', 303)
+
+
+@app.post('/routing/route')
+@app.post('/settings/management-route')
+def settings_management_route(request: Request, destination: str = Form(...), action: str = Form(...), csrf: str = Form('')):
+    from urllib.parse import quote
+    if db.one("SELECT id FROM jobs WHERE status IN ('running','queued','waiting') LIMIT 1"):
+        return RedirectResponse('/routing?msg=Wait+until+all+jobs+finish+before+changing+routes#saved-routes', 303)
+    try:
+        require_network_admin(request,csrf)
+        management_networks.change_route(destination, action)
+        msg = 'Container route saved and verified'
+    except ValueError as exc:
+        msg = str(exc)
+    return RedirectResponse('/routing?msg=' + quote(msg) + '#saved-routes', 303)
+
+
+@app.post("/settings/maintenance-transport")
+def settings_maintenance_transport(transport: str = Form("ssh")):
+    if transport not in ("ssh", "auto", "rest"):
+        return RedirectResponse("/settings?msg=Invalid+maintenance+transport#maintenance-transport", 303)
+    db.set_setting("mt_maintenance_transport", transport)
+    return RedirectResponse("/settings?msg=Maintenance+transport+saved#maintenance-transport", 303)
+
+
 @app.post("/settings/rest")
-def settings_rest(mode: str = Form("manual"), source: str = Form(""), auto: str = Form(None), cooldown: int = Form(60, ge=15, le=1440)):
+def settings_rest(request: Request, mode: str = Form("manual"), source: str = Form(""), auto: str = Form(None), cooldown: int = Form(60, ge=15, le=1440), renew: str = Form(None), csrf: str = Form("")):
     import ipaddress
+    from urllib.parse import quote
+    try:
+        network_auth.require(request, csrf)
+    except ValueError as exc:
+        return RedirectResponse('/settings?msg='+quote('Failed: '+str(exc))+'#rest',303)
     try:
         nets = [ipaddress.ip_network(x.strip(), strict=False) for x in source.split(',')] if source.strip() else []
         if any(n.prefixlen == 0 for n in nets):
             raise ValueError('unrestricted source')
     except ValueError:
-        return RedirectResponse('/settings?msg=Invalid+REST+management+source', 303)
+        return RedirectResponse('/settings?msg=Invalid+REST+management+source#rest', 303)
     if mode not in ('manual', 'self', 'ca'):
         return RedirectResponse('/settings?msg=Invalid+certificate+mode#rest', 303)
     db.set_setting('mt_rest_mode', mode)
     db.set_setting('mt_rest_source', ','.join(map(str, nets)))
     db.set_setting('mt_rest_auto', bool(auto))
     db.set_setting('mt_rest_cooldown', cooldown)
+    db.set_setting('mt_rest_renew', bool(renew) and mode in ('self','ca'))
     return RedirectResponse('/settings?msg=REST+settings+saved#rest', 303)
+
+
+@app.get('/settings/rest/ca.crt')
+def download_rest_ca():
+    saved = db.get_setting('mt_rest_ca') or {}
+    if not saved.get('cert'):
+        raise HTTPException(404,'No PatchPilot CA has been created')
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    pem = x509.load_pem_x509_certificate(saved['cert'].encode()).public_bytes(serialization.Encoding.PEM)
+    from fastapi.responses import Response
+    return Response(pem, media_type='application/x-pem-file',headers={'Content-Disposition':'attachment; filename="patchpilot-rest-ca.crt"','Cache-Control':'no-store'})
 
 
 @app.post("/settings/timezone")
@@ -754,9 +1036,9 @@ def settings_log_retention(days: int = Form(..., ge=1, le=90)):
 
 
 @app.post("/settings/password")
-def settings_password(current: str = Form(...), new: str = Form(...), new2: str = Form(...)):
-    if not security.verify_password(current, db.get_setting("admin_hash")):
-        return RedirectResponse("/settings?msg=Current+password+is+wrong", 303)
+def settings_password(request: Request, new: str = Form(...), new2: str = Form(...)):
+    if not request.session.get("user"):
+        return RedirectResponse("/login", 303)
     if new != new2 or len(new) < 10:
         return RedirectResponse("/settings?msg=New+passwords+must+match+and+be+10%2B+characters", 303)
     db.set_setting("admin_hash", security.hash_password(new))
@@ -800,7 +1082,9 @@ def settings_forget(address: str = Form(...), port: int = Form(22)):
 # ------------------------------------------------------------------ startup
 @app.on_event("startup")
 def _startup():
-    vpn.ensure_autostart()
+    if not management_networks.host_network():
+        vpn.ensure_autostart()
+    management_networks.restore_routes()
     jobs.start_workers()
     telegram.start_poller()
     scheduler.start()

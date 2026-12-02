@@ -9,7 +9,10 @@ import re
 import secrets
 import string
 import time
-from . import rest_provision
+import threading
+import hashlib
+import base64
+from . import rest_provision, rest_certificates, management_networks
 from datetime import datetime
 
 import httpx
@@ -36,8 +39,21 @@ class RestTransport:
 
     def __init__(self, dev, username, password):
         port = dev.get("rest_port") or (443 if dev.get("rest_scheme", "https") == "https" else 80)
-        self.base = f"{dev.get('rest_scheme', 'https')}://{dev['address']}:{port}/rest"
-        self.client = httpx.Client(auth=(username, password), verify=rest_provision.rest_certificates.tls_context(dev), timeout=20)
+        host = dev['address']
+        if ':' in host and not host.startswith('['):
+            host = '[' + host + ']'
+        self.base = f"{dev.get('rest_scheme', 'https')}://{host}:{port}/rest"
+        self.verified_https = bool(dev.get("verify_tls") and dev.get("rest_scheme", "https") == "https")
+        self.certificate_expiry = None
+        try:
+            self.client = httpx.Client(auth=(username, password), verify=rest_provision.rest_certificates.tls_context(dev), timeout=20, trust_env=False,
+                                      event_hooks={"response": [self._capture_expiry]})
+        except Exception as exc:
+            raise MTError(f"REST client initialization: {type(exc).__name__}") from None
+
+    def _capture_expiry(self, response):
+        if self.verified_https and self.certificate_expiry is None and response.status_code < 400:
+            self.certificate_expiry = rest_certificates.peer_expiry(response)
 
     def _req(self, method, path, body=None, timeout=20):
         try:
@@ -50,6 +66,8 @@ class RestTransport:
             except ValueError:
                 detail = r.text[:200]
             raise MTError(f"REST {method} {path} -> {r.status_code}: {detail}")
+        if self.verified_https and self.certificate_expiry is None:
+            self.certificate_expiry = rest_provision.rest_certificates.peer_expiry(r)
         return r.json() if r.content else None
 
     def protocol_rows(self, path, fields):
@@ -120,17 +138,35 @@ class RestTransport:
         self.client.close()
 
 
+def hostkey_fingerprint(key):
+    return 'SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('=')
+
+
+class ProvisionHostKeyPolicy(paramiko.MissingHostKeyPolicy):
+    """Pin subsequent certificate-enrollment SSH sessions; first use is TOFU."""
+    def __init__(self, expected):
+        self.expected = expected
+
+    def missing_host_key(self, client, hostname, key):
+        if self.expected and hostkey_fingerprint(key) != self.expected:
+            raise MTError('SSH provisioning host key changed; verify router identity before continuing')
+
+
 class SshTransport:
     name = "ssh"
 
     def __init__(self, dev, username, password):
         self.client = paramiko.SSHClient()
-        self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # RouterOS keys rotate on reset
+        if dev.get('_provision_ssh'):
+            self.client.set_missing_host_key_policy(ProvisionHostKeyPolicy(dev.get('rest_ssh_hostkey')))
+        else:
+            self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # preserve existing maintenance path
         try:
             self.client.connect(dev["address"], port=dev.get("ssh_port") or 22, username=username,
                                 password=password, timeout=15, auth_timeout=20, banner_timeout=20,
                                 look_for_keys=False, allow_agent=False)
         except Exception as e:  # noqa: BLE001
+            self.client.close()
             raise MTError(f"SSH: {e}") from None
 
     def run(self, script, timeout=60):
@@ -253,6 +289,14 @@ def connect(dev, username=None, password=None, log=None):
     raise MTError(" | ".join(errors))
 
 
+def maintenance_device(dev):
+    """Snapshot the global maintenance policy without changing inventory settings."""
+    mode = db.get_setting('mt_maintenance_transport', 'ssh')
+    if mode not in ('ssh', 'auto', 'rest'):
+        mode = 'ssh'
+    return dict(dev, transport=mode)
+
+
 def upstream_latest(major, channel):
     """Ask MikroTik's update server directly (used when the router itself can't check)."""
     prefix = "NEWESTa7" if str(major) == "7" else "NEWEST6"
@@ -304,56 +348,117 @@ def _save_status(dev_id, st, g, transport_name=None):
     return status
 
 
-def provision_device(job, dev_id, diagnose=False):
-    dev = db.one("SELECT * FROM mikrotik_devices WHERE id=?", (dev_id,))
-    if not dev or dev.get('transport') != 'auto':
-        job.log('REST provisioning requires an existing Auto transport device')
+_provision_lock = threading.Lock()
+
+
+def provision_device(job, dev_id, diagnose=False, renew=False):
+    # Both job lanes can request provisioning. Serialize certificate operations.
+    with _provision_lock:
+        return _provision_device(job, dev_id, diagnose, renew=renew) if renew else _provision_device(job, dev_id, diagnose)
+
+
+def _provision_device(job, dev_id, diagnose=False, renew=False):
+    original = db.one("SELECT * FROM mikrotik_devices WHERE id=?", (dev_id,))
+    if not original or original.get('transport') not in ('auto', 'rest'):
+        job.log('REST provisioning requires an Auto or REST device (SSH-only devices are unchanged)')
         return False
-    if dev.get('rest_scheme') != 'https' or not dev.get('verify_tls'):
-        job.log('REST provisioning requires HTTPS and TLS verification')
-        return False
+    dev = dict(original, rest_scheme='https', verify_tls=1)
+    if original.get('rest_scheme') != 'https' and original.get('rest_port') in (None, 80):
+        dev['rest_port'] = 443
     def probe():
         t = connect(dict(dev, transport='rest'))
+        dev['_certificate_expiry'] = getattr(t,'certificate_expiry',None)
         t.close()
     result = 'unknown'
     ssh = None
     try:
+        source = management_networks.source_for(dev['address'], db.get_setting('mt_rest_source', ''))
+        job.log(f"  REST destination: {dev['address']}:{dev.get('rest_port') or 443}; configured router-visible source: {source or '(not set)'}")
+        ssh = connect(dict(dev, transport='ssh', _provision_ssh=True))
+        transport = ssh.client.get_transport()
+        fingerprint = hostkey_fingerprint(transport.get_remote_server_key())
+        if not dev.get('rest_ssh_hostkey') and not diagnose:
+            db.update('mikrotik_devices', dev_id, rest_ssh_hostkey=fingerprint)
+            job.log(f'  REST provisioning SSH identity pinned on first use: {fingerprint}')
         try:
-            probe()
-            result = 'healthy'
-        except MTError:
-            ssh = connect(dict(dev, transport='ssh'))
-            result = rest_provision.repair(dev, ssh, probe, job.log,
-                db.get_setting('mt_rest_source', ''), diagnose, db.get_setting('mt_rest_mode', 'manual'))
-            if result == 'healthy' and not diagnose:
-                db.update('mikrotik_devices', dev_id, rest_trust_pem=dev.get('rest_trust_pem'))
+            job.log(f'  SSH local socket source: {transport.sock.getsockname()[0]} (may be NATed by Docker/host)')
+        except (AttributeError, OSError, TypeError):
+            pass
+        try:
+            route = management_networks.route_to(transport.sock.getpeername()[0])
+            if route:
+                job.log('  Kernel route: ' + route)
+        except (AttributeError, OSError, ValueError, TypeError):
+            pass
+        result = rest_provision.repair(dev, ssh, probe, job.log, source, diagnose, db.get_setting('mt_rest_mode', 'manual'), **({'renew':True} if renew else {}))
+        if result == 'healthy' and not diagnose:
+            db.update('mikrotik_devices', dev_id, rest_trust_pem=dev.get('rest_trust_pem'), rest_scheme='https', verify_tls=1, rest_port=dev.get('rest_port'), rest_pending_cert=None, rest_certificate_expiry=dev.get('_certificate_expiry'))
+        elif dev.get('_recovered_assigned_trust') and not diagnose:
+            db.update('mikrotik_devices', dev_id, rest_trust_pem=dev['rest_trust_pem'])
+            job.log('  Verified existing certificate trust saved; connection still requires diagnosis')
     except Exception as e:
-        result = f'provisioning failed: {e}'
+        result = f'provisioning failed: {rest_provision.failure_hint(e)}'
+        if 'host key changed' in str(e):
+            result = 'provisioning failed: SSH host key changed; verify router identity'
+        elif isinstance(e, ValueError):
+            result = 'provisioning failed: invalid or ambiguous management network profile'
     finally:
         if ssh is not None:
             ssh.close()
-    db.update('mikrotik_devices', dev_id, rest_status=result[:500], rest_attempt=time.time())
-    job.log(f"  {dev['name']}: REST {result}")
+    if not diagnose:
+        db.update('mikrotik_devices', dev_id, rest_status=result[:500], rest_attempt=time.time())
+    job.log(f"  {dev['name']}: {result if result.lower().startswith('rest ') else 'REST ' + result}")
     return result == 'healthy' or diagnose and result.startswith('eligible:')
 
-
-def provision_many(job, ids, diagnose=False):
+def provision_many(job, ids, diagnose=False, renew=False):
     ok = True
     for dev_id in ids:
         if job.cancelled:
             break
-        ok = provision_device(job, dev_id, diagnose) and ok
+        ok = provision_device(job, dev_id, diagnose, **({'renew':True} if renew else {})) and ok
+    return ok
+
+
+def certificate_review(job, ids):
+    from cryptography.hazmat.primitives import hashes
+    ok = True
+    for dev_id in ids:
+        if job.cancelled:
+            break
+        dev = db.one('SELECT * FROM mikrotik_devices WHERE id=?', (dev_id,))
+        if not dev:
+            continue
+        ssh = None
+        try:
+            ssh = connect(dict(dev, transport='ssh', _provision_ssh=True))
+            try:
+                fields = rest_provision.service_fields(ssh, ssh.status())
+                assigned = rest_provision.read_service(ssh, fields[0])['certificate']
+            except Exception:
+                assigned = None
+            job.log(f"{dev['name']}: assigned HTTPS certificate: {assigned or 'unresolved; do not remove certificates'}")
+            for name, cert in rest_certificates.managed_inventory(ssh):
+                job.log(f"  {name}: {'assigned to HTTPS' if name == assigned else 'HTTPS assignment unknown; do not delete' if assigned is None else 'not assigned to HTTPS; check other usages before deletion'}; expires {cert.not_valid_after_utc.date()}; SHA256 {cert.fingerprint(hashes.SHA256()).hex()}")
+        except Exception as exc:
+            ok = False
+            job.log(f"{dev['name']}: certificate review failed ({rest_provision.failure_hint(exc)})")
+        finally:
+            if ssh is not None:
+                ssh.close()
     return ok
 
 
 def auto_provision(job, dev):
     if (dev.get('transport') == 'auto' and db.get_setting('mt_rest_auto', False)
             and time.time() - (dev.get('rest_attempt') or 0) >= 60 * int(db.get_setting('mt_rest_cooldown', 60))):
-        provision_device(job, dev['id'])
+        return provision_device(job, dev['id'])
+    return False
 
 
-def check_device(job, dev_id):
+def check_device(job, dev_id, maintenance_dev=None):
     dev = db.one("SELECT * FROM mikrotik_devices WHERE id=?", (dev_id,))
+    if maintenance_dev is not None:
+        dev = dict(dev, transport=maintenance_dev["transport"])
     g = _group(dev)
     channel = g.get("mt_channel", "stable")
     job.log(f"=== Checking {dev['name']} ({dev['address']}) ===")
@@ -365,14 +470,22 @@ def check_device(job, dev_id):
         return False
     if t.name == 'ssh':
         from . import jobs
-        if not jobs.lane_busy('maint'):
-            auto_provision(job, dev)
-            if db.get_setting('mt_rest_auto', False) and dev.get('transport') == 'auto':
-                t.close()
-                t = connect(dev, log=job.log)
-    db.update('mikrotik_devices', dev_id, active_transport=t.name)
-    if t.name == 'rest':
-        db.update('mikrotik_devices', dev_id, rest_status='healthy')
+        if maintenance_dev is None and not jobs.lane_busy('maint'):
+            if auto_provision(job, dev):
+                # Reload persisted trust before trying REST; retain a working SSH session on failure.
+                refreshed = db.one('SELECT * FROM mikrotik_devices WHERE id=?', (dev_id,))
+                try:
+                    new_transport = connect(refreshed, log=job.log)
+                except MTError:
+                    pass
+                else:
+                    t.close()
+                    t, dev = new_transport, refreshed
+    if maintenance_dev is None:
+        db.update('mikrotik_devices', dev_id, active_transport=t.name)
+        if t.name == 'rest':
+            expiry = getattr(t,'certificate_expiry',None)
+            db.update('mikrotik_devices', dev_id, rest_status='healthy', **({'rest_certificate_expiry':expiry} if expiry else {}))
     try:
         st = _refresh(job, t, dev, channel)
     finally:
@@ -460,13 +573,16 @@ def update_device(job, dev_id, target_version=None, rollout_id=None):
     something else, the router is NOT upgraded.
     """
     dev = db.one("SELECT * FROM mikrotik_devices WHERE id=?", (dev_id,))
+    dev = maintenance_device(dev)
     g = _group(dev)
     channel = g.get("mt_channel", "stable")
     job.log(f"=== Updating {dev['name']} ({dev['address']}) channel={channel}"
             + (f", pinned to {target_version}" if target_version else "") + " ===")
     db.update("mikrotik_devices", dev_id, status="updating", error=None)
+    job.log(f"  maintenance transport policy: {dev['transport'].upper()}")
     try:
         t = connect(dev, log=job.log)
+        job.log(f"  maintenance connected via {t.name.upper()}")
         st = _refresh(job, t, dev, channel)
         router_policy.alert(st["latest"], telegram, job.log)
         try:
@@ -550,8 +666,8 @@ def update_device(job, dev_id, target_version=None, rollout_id=None):
         _save_status(dev_id, st, g)
         db.update("mikrotik_devices", dev_id, last_update=db.now(),
                   **({"last_upgraded_at": time.time()} if upgraded else {}))
-        auto_provision(job, db.one("SELECT * FROM mikrotik_devices WHERE id=?", (dev_id,)))
-        if not check_device(job, dev_id):
+        # REST repair is a separate monitoring/provisioning task, not an upgrade step.
+        if not check_device(job, dev_id, maintenance_dev=dev):
             job.log("Post-upgrade connectivity check failed")
             telegram.notify(f"Post-upgrade check failed: {telegram.esc(dev['name'])}")
             return "lost"
@@ -673,7 +789,7 @@ def start_rollout(job, ids, label="Staged rollout", group_id=None, approval=Fals
         dev = db.one("SELECT * FROM mikrotik_devices WHERE id=?", (did,))
         ch = _group(dev).get("mt_channel", "stable")
         try:
-            t = connect(dev)
+            t = connect(maintenance_device(dev))
             st = _refresh(job, t, dev, ch)
             t.close()
         except MTError as e:
@@ -730,7 +846,7 @@ def _health(job, rid):
         if not dev:
             continue
         try:
-            t = connect(dev)
+            t = connect(maintenance_device(dev))
             try:
                 st = t.status()
                 baseline = baselines.get(str(did))
@@ -802,7 +918,7 @@ def _channel_moved(job, ids, pins):
                         if _group(db.one("SELECT * FROM mikrotik_devices WHERE id=?", (i,))).get("mt_channel", "stable") == ch), None)
             latest = None
             if dev:
-                t = connect(dev)
+                t = connect(maintenance_device(dev))
                 t.set_channel(ch)
                 t.check_updates()
                 latest = t.latest()
@@ -849,7 +965,7 @@ def rollout_tick():
 def enroll(job, p):
     dev = {"address": p["address"].strip(), "transport": p.get("transport", "auto"),
            "rest_scheme": p.get("rest_scheme", "https"), "rest_port": int(p.get("rest_port") or 0) or None,
-           "verify_tls": int(bool(p.get("verify_tls"))), "ssh_port": int(p.get("ssh_port") or 22)}
+           "verify_tls": int(bool(p.get("verify_tls", True))), "ssh_port": int(p.get("ssh_port") or 22)}
     job.log(f"Connecting to {dev['address']} as {p['username']} ...")
     t = connect(dev, p["username"], p["password"], log=job.log)
     try:

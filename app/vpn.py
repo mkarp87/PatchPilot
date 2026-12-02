@@ -225,7 +225,9 @@ _alerted = set()
 
 def ensure_autostart():
     """Bring up autostart tunnels that are down (startup + watchdog). Telegram alert on failure/recovery."""
-    from . import telegram
+    from . import telegram, management_networks
+    if management_networks.host_network():
+        return
     for t in db.q("SELECT * FROM vpn_tunnels WHERE autostart=1"):
         if not link_exists(iface(t)):
             try:
