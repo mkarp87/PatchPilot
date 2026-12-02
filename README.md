@@ -268,13 +268,21 @@ Select Settings > Time zone to override the initial Docker TZ value (America/Chi
 In Settings > Router REST provisioning, enable optional automatic repair and
 specify the PatchPilot management source CIDR(s), with a retry cooldown.
 Use Diagnose REST or Provision / repair REST on individual or selected existing
-routers. Auto transport is required. RouterOS v7 HTTPS repair requires an
-existing assigned certificate trusted by PatchPilot, TLS verification enabled,
-and matching service port. It enables a disabled www-ssl service only, preserving
-existing service address restrictions; if none exist it uses the configured
-source CIDRs. Failed verification attempts to restore the previous service state.
-No certificate issuance, renewal, firewall changes or RouterOS v6 conversion is
-performed. SSH remains available. Inspect job logs for failures and rollback errors.
+routers. Auto transport, RouterOS v7, HTTPS, TLS verification and a matching
+service port are required. Choose manual (default), automatic self-signed, or
+PatchPilot-managed CA. Automatic modes generate a local RSA server certificate
+with an IP or DNS SAN, upload it via SSH/SFTP as encrypted PKCS12, import it,
+and assign it only if no certificate is already assigned. Trust is stored per
+router after a successful verified REST probe. The CA key is encrypted using
+the existing PatchPilot secret key; back up the data directory. Existing SSH
+transport accepts unknown host keys: use a trusted management network and
+verify the router identity independently before provisioning. Existing service
+address restrictions are preserved; if absent, explicit source CIDRs are
+required. A failed verification attempts to restore service settings and local
+trust; imported certificate entries may remain for inspection. No firewall
+changes, automatic certificate renewal or RouterOS v6 conversion are performed.
+Certificates are valid for one year; renew manually before expiry. SSH remains
+available. Test on a noncritical router first.
 
 Settings > Trusted IP login bypass is disabled by default. Set exact IPs or
 CIDRs and enter the current admin password to enable it. Matching clients receive

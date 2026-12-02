@@ -37,7 +37,7 @@ class RestTransport:
     def __init__(self, dev, username, password):
         port = dev.get("rest_port") or (443 if dev.get("rest_scheme", "https") == "https" else 80)
         self.base = f"{dev.get('rest_scheme', 'https')}://{dev['address']}:{port}/rest"
-        self.client = httpx.Client(auth=(username, password), verify=bool(dev.get("verify_tls")), timeout=20)
+        self.client = httpx.Client(auth=(username, password), verify=rest_provision.rest_certificates.tls_context(dev), timeout=20)
 
     def _req(self, method, path, body=None, timeout=20):
         try:
@@ -309,6 +309,9 @@ def provision_device(job, dev_id, diagnose=False):
     if not dev or dev.get('transport') != 'auto':
         job.log('REST provisioning requires an existing Auto transport device')
         return False
+    if dev.get('rest_scheme') != 'https' or not dev.get('verify_tls'):
+        job.log('REST provisioning requires HTTPS and TLS verification')
+        return False
     def probe():
         t = connect(dict(dev, transport='rest'))
         t.close()
@@ -321,7 +324,9 @@ def provision_device(job, dev_id, diagnose=False):
         except MTError:
             ssh = connect(dict(dev, transport='ssh'))
             result = rest_provision.repair(dev, ssh, probe, job.log,
-                db.get_setting('mt_rest_source', ''), diagnose)
+                db.get_setting('mt_rest_source', ''), diagnose, db.get_setting('mt_rest_mode', 'manual'))
+            if result == 'healthy' and not diagnose:
+                db.update('mikrotik_devices', dev_id, rest_trust_pem=dev.get('rest_trust_pem'))
     except Exception as e:
         result = f'provisioning failed: {e}'
     finally:

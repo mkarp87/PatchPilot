@@ -679,7 +679,7 @@ async def vpn_test(request: Request):
 def settings_page(request: Request, msg: str = ""):
     return render(request, "settings.html", pubkey=security.public_key(), msg=msg, tg=telegram.cfg(),
                   web_ip_bypass=db.get_setting("web_ip_bypass", False), web_ip_allowlist=db.get_setting("web_ip_allowlist", ""),
-                  rest_auto=db.get_setting("mt_rest_auto", False), rest_source=db.get_setting("mt_rest_source", ""),
+                  rest_mode=db.get_setting("mt_rest_mode", "manual"), rest_auto=db.get_setting("mt_rest_auto", False), rest_source=db.get_setting("mt_rest_source", ""),
                   rest_cooldown=db.get_setting("mt_rest_cooldown", 60),
                   timezone_choices=timezones.choices(),
                   cleanup_policy=linux.cleanup_policy(), cleanup_options=linux.CLEANUP_OPTIONS,
@@ -720,7 +720,7 @@ def settings_ip_access(current: str = Form(...), allowlist: str = Form(""), enab
 
 
 @app.post("/settings/rest")
-def settings_rest(source: str = Form(""), auto: str = Form(None), cooldown: int = Form(60, ge=15, le=1440)):
+def settings_rest(mode: str = Form("manual"), source: str = Form(""), auto: str = Form(None), cooldown: int = Form(60, ge=15, le=1440)):
     import ipaddress
     try:
         nets = [ipaddress.ip_network(x.strip(), strict=False) for x in source.split(',')] if source.strip() else []
@@ -728,6 +728,9 @@ def settings_rest(source: str = Form(""), auto: str = Form(None), cooldown: int 
             raise ValueError('unrestricted source')
     except ValueError:
         return RedirectResponse('/settings?msg=Invalid+REST+management+source', 303)
+    if mode not in ('manual', 'self', 'ca'):
+        return RedirectResponse('/settings?msg=Invalid+certificate+mode#rest', 303)
+    db.set_setting('mt_rest_mode', mode)
     db.set_setting('mt_rest_source', ','.join(map(str, nets)))
     db.set_setting('mt_rest_auto', bool(auto))
     db.set_setting('mt_rest_cooldown', cooldown)

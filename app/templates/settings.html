@@ -108,10 +108,14 @@
 </form>
 <form method="post" action="/settings/rest" class="panel" id="rest">
 <h2>Router REST provisioning</h2>
+<div class="field"><label>Certificate management mode</label><select name="mode">
+{% for value, label in [('manual','Manual / existing certificate'), ('self','Automatic self-signed certificate'), ('ca','PatchPilot-managed CA')] %}
+<option value="{{ value }}" {{ 'selected' if rest_mode == value }}>{{ label }}</option>{% endfor %}
+</select></div>
 <label class="check"><input type="checkbox" name="auto" value="1" {{ 'checked' if rest_auto }}> Automatically repair REST during checks, enrollment and after updates</label>
 <div class="field"><label>Management source CIDR(s), comma separated</label><input name="source" value="{{ rest_source }}" placeholder="10.0.0.10/32"></div>
 <div class="field"><label>Retry cooldown (minutes)</label><input type="number" name="cooldown" min="15" max="1440" value="{{ rest_cooldown }}"></div>
-<p class="muted">Requires Auto transport, trusted assigned HTTPS certificate and TLS verification. Existing service restrictions are preserved. No firewall or certificate changes.</p>
+<p class="muted">Requires Auto transport and TLS verification. Automatic modes import a certificate only when none is assigned. Existing restrictions and certificates are preserved; no firewall changes. SSH must be trusted and SFTP available.</p>
 <button class="btn">Save REST settings</button></form>
 <form method="post" action="/settings/ip-access" class="panel" id="ip-access">
 <h2>Trusted IP login bypass</h2>

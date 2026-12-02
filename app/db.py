@@ -172,6 +172,7 @@ def init():
             ('groups','mt_health_timeout','INTEGER DEFAULT 300'),
             ('mikrotik_devices','health_summary','TEXT'),
             ('mikrotik_devices','rest_status','TEXT'),
+            ('mikrotik_devices','rest_trust_pem','TEXT'),
             ('mikrotik_devices','rest_attempt','REAL'),
             ('mikrotik_devices','active_transport','TEXT'),
             ('mt_rollouts','health_baselines','TEXT'),
